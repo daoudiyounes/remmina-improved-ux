@@ -441,11 +441,18 @@ void remmina_public_get_server_port(const gchar *server, gint defaultport, gchar
 
 		if (address == NULL) {
 			g_debug("(%s) - Error converting server string: %s, with error: %s", __func__, nul_terminated_server, err ? err->message : "unknown error");
-			if (host != NULL) {
-				*host = NULL;
-			}
 			if (err) {
 				g_error_free(err);
+			}
+			// g_network_address_parse() enforces RFC 3986 hostnames and rejects '_',
+			// which is valid in SSH config Host aliases (e.g. "test_name").
+			if (strchr(server, '_') != NULL) {
+				g_debug("(%s) - Falling back to remmina_public_get_server_port_old for hostname with underscore", __func__);
+				remmina_public_get_server_port_old(server, defaultport, host, port);
+				return;
+			}
+			if (host != NULL) {
+				*host = NULL;
 			}
 		} else {
 			if (host != NULL) {

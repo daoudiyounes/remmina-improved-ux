@@ -1713,7 +1713,7 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 	gint optval;
 #endif
 	// Handle IPv4 / IPv6 dual stack
-	char *hostname;
+	char *hostname = NULL;
 	struct addrinfo hints,*aitop,*ai;
 	char ipstr[INET6_ADDRSTRLEN];
 	void *addr4=NULL;
@@ -1745,10 +1745,20 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 
 	/* Set connection host/port */
 	if (ssh->is_tunnel) {
+		if (ssh->server == NULL || ssh->server[0] == '\0') {
+			ssh->error = g_strdup("Invalid or empty SSH server address");
+			REMMINA_DEBUG("%s", ssh->error);
+			return FALSE;
+		}
 		ssh_options_set(ssh->session, SSH_OPTIONS_HOST, ssh->server);
 		ssh_options_set(ssh->session, SSH_OPTIONS_PORT, &ssh->port);
 		REMMINA_DEBUG("Setting SSH_OPTIONS_HOST to %s and SSH_OPTIONS_PORT to %d", ssh->server, ssh->port);
 	} else {
+		if (ssh->tunnel_entrance_host[0] == '\0') {
+			ssh->error = g_strdup("Invalid or empty SSH server address");
+			REMMINA_DEBUG("%s", ssh->error);
+			return FALSE;
+		}
 		ssh_options_set(ssh->session, SSH_OPTIONS_HOST, ssh->tunnel_entrance_host);
 		ssh_options_set(ssh->session, SSH_OPTIONS_PORT, &ssh->tunnel_entrance_port);
 		REMMINA_DEBUG("Setting SSH_OPTIONS_HOST to %s and SSH_OPTIONS_PORT to %d", ssh->tunnel_entrance_host, ssh->tunnel_entrance_port);
@@ -1917,10 +1927,15 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 	if (ssh_connect(ssh->session)) {
 		unsigned short int success = 0;
 
-		// Run the DNS resolution 
+		// Run the DNS resolution
 		// First retrieve host from the ssh->session structure
-		ssh_options_get(ssh->session, SSH_OPTIONS_HOST, &hostname);
-		unsigned int set_port;
+		if (ssh_options_get(ssh->session, SSH_OPTIONS_HOST, &hostname) != SSH_OK || hostname == NULL || hostname[0] == '\0') {
+			ssh->error = g_strdup("SSH hostname is not set or invalid");
+			REMMINA_DEBUG("%s", ssh->error);
+			ssh_string_free_char(hostname);
+			return FALSE;
+		}
+		unsigned int set_port = 0;
 		ssh_options_get_port(ssh->session, &set_port);
 		// Call getaddrinfo
 		memset(&hints, 0, sizeof(hints));
@@ -1960,6 +1975,7 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 			if ((getaddrinfo(hostname, NULL, &hints, &aitop)) != 0) {
 				ssh->error = g_strdup_printf("Could not resolve hostname %s to IPv4", hostname);
 				REMMINA_DEBUG(ssh->error);
+				ssh_string_free_char(hostname);
 				return FALSE;
 			}
 			else {
@@ -1985,6 +2001,7 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 				freeaddrinfo(aitop);
 			}
 		}
+		ssh_string_free_char(hostname);
 		if (success == 0){
 			return FALSE;
 		}
