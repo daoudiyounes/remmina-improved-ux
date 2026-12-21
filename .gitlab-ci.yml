@@ -75,10 +75,23 @@ flatpak:test:
 snap:build:
   image: registry.gitlab.com/remmina/remmina/snap:26.04
   stage: build
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
   before_script:
   - apt-get update -qq
   script:
   - apt-get install -y git
+  # Collapse repo to a single commit (~4 MiB instead of ~254 MiB)
+  # so the Launchpad push finishes within its 300s access-token expiry.
+  - git config --global --add safe.directory "$(pwd)"
+  - SNAP_VERSION=$(git describe --tags --always)
+  - rm -rf .git
+  - git init -b main
+  - git config user.name "Remmina CI"
+  - git config user.email "ci@remmina.org"
+  - git add -A
+  - git commit -q -m "Snap build ${SNAP_VERSION}"
+  - git tag -a "${SNAP_VERSION}" -m "${SNAP_VERSION}"
   - mkdir -p ~/.local/share/snapcraft
   - echo -en "[1]\n" > ~/.local/share/snapcraft/launchpad-credentials
   - echo -en "consumer_key = System-wide" >> ~/.local/share/snapcraft/launchpad-credentials
