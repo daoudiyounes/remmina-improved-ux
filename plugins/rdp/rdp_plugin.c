@@ -2101,6 +2101,12 @@ static gboolean remmina_rdp_main(RemminaProtocolWidget *gp)
 			remmina_plugin_service->protocol_plugin_set_error(gp, _("Invalid shadow session ID “%s”."), cs);
 			return FALSE;
 		}
+		/* The tunnel forwards the RDP port only. Shadowing asks for an invitation over SMB (port 445)
+		 * and then connects to a port that the server picks for it. */
+		if (remmina_plugin_service->file_get_int(remminafile, "ssh_tunnel_enabled", FALSE)) {
+			remmina_plugin_service->protocol_plugin_set_error(gp, "%s", _("Session shadowing does not work through an SSH tunnel."));
+			return FALSE;
+		}
 		/* An older libfreerdp3 than the headers rejects these keys; going on would log in
 		 * normally and lock the console user out, which shadowing is meant to avoid. */
 		if (!freerdp_settings_set_bool(rfi->clientContext.context.settings, FreeRDP_RemoteShadowMode, TRUE) ||
