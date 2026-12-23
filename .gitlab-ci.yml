@@ -154,6 +154,9 @@ snap:build:
     - tags
     - merge_requests
     - web
+    # remote-build needs an account on Launchpad; pipelines of forks do not get this variable
+    variables:
+    - $LAUNCHPAD_CREDENTIALS_ACCESS_TOKEN
   except:
     refs:
       - schedules
