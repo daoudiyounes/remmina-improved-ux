@@ -380,13 +380,15 @@ void remmina_public_get_server_port_old(const gchar *server, gint defaultport, g
 				if (*ptr2 == ':')
 					defaultport = atoi(ptr2 + 1);
 			}
-			if (host)
+			if (host) {
 				*host = g_strdup(ptr);
-			if (port)
+			}
+			if (port) {
 				*port = defaultport;
+			}
 			g_free(str);
-			g_debug ("(%s) - host: %s", __func__, *host);
-			g_debug ("(%s) - port: %d", __func__, *port);
+			g_debug("(%s) - host: %s", __func__, (host && *host) ? *host : "(null)");
+			g_debug("(%s) - port: %d", __func__, port ? *port : 0);
 			return;
 		}
 
@@ -402,15 +404,17 @@ void remmina_public_get_server_port_old(const gchar *server, gint defaultport, g
 		}
 	}
 
-	if (host)
+	if (host) {
 		*host = str;
-	else
+	} else {
 		g_free(str);
-	if (port)
+	}
+	if (port) {
 		*port = defaultport;
+	}
 
-	g_debug ("(%s) - host: %s", __func__, *host);
-	g_debug ("(%s) - port: %d", __func__, *port);
+	g_debug("(%s) - host: %s", __func__, (host && *host) ? *host : "(null)");
+	g_debug("(%s) - port: %d", __func__, port ? *port : 0);
 }
 
 void remmina_public_get_server_port(const gchar *server, gint defaultport, gchar **host, gint *port)
@@ -418,10 +422,13 @@ void remmina_public_get_server_port(const gchar *server, gint defaultport, gchar
 	TRACE_CALL(__func__);
 
 	const gchar *nul_terminated_server = NULL;
+	if (port != NULL) {
+		*port = 0;
+	}
 	if (server != NULL) {
-		if(strstr(server, "ID:") != NULL) {
-			g_debug ("(%s) - Using remmina_public_get_server_port_old to parse the repeater ID", __func__);
-			remmina_public_get_server_port_old (server, defaultport, host, port);
+		if (strstr(server, "ID:") != NULL) {
+			g_debug("(%s) - Using remmina_public_get_server_port_old to parse the repeater ID", __func__);
+			remmina_public_get_server_port_old(server, defaultport, host, port);
 			return;
 		}
 
@@ -429,28 +436,45 @@ void remmina_public_get_server_port(const gchar *server, gint defaultport, gchar
 		GError *err = NULL;
 
 		nul_terminated_server = server;
-		g_debug ("(%s) - Parsing server: %s, default port: %d", __func__, server, defaultport);
-		address = (GNetworkAddress*)g_network_address_parse ((const gchar *)nul_terminated_server, defaultport, &err);
+		g_debug("(%s) - Parsing server: %s, default port: %d", __func__, server, defaultport);
+		address = (GNetworkAddress *)g_network_address_parse((const gchar *)nul_terminated_server, defaultport, &err);
 
 		if (address == NULL) {
-			g_debug ("(%s) - Error converting server string: %s, with error: %s", __func__, nul_terminated_server, err->message);
-			*host = NULL;
-			if (err)
+			g_debug("(%s) - Error converting server string: %s, with error: %s", __func__, nul_terminated_server, err ? err->message : "unknown error");
+			if (err) {
 				g_error_free(err);
+			}
+			// g_network_address_parse() enforces RFC 3986 hostnames and rejects '_',
+			// which is valid in SSH config Host aliases (e.g. "test_name").
+			if (strchr(server, '_') != NULL) {
+				g_debug("(%s) - Falling back to remmina_public_get_server_port_old for hostname with underscore", __func__);
+				remmina_public_get_server_port_old(server, defaultport, host, port);
+				return;
+			}
+			if (host != NULL) {
+				*host = NULL;
+			}
 		} else {
-
-			*host = g_strdup(g_network_address_get_hostname (address));
-			*port = g_network_address_get_port (address);
+			if (host != NULL) {
+				*host = g_strdup(g_network_address_get_hostname(address));
+			}
+			if (port != NULL) {
+				*port = g_network_address_get_port(address);
+			}
 			g_object_unref(address);
 		}
-	} else
-		*host = NULL;
+	} else {
+		if (host != NULL) {
+			*host = NULL;
+		}
+	}
 
-	if (port == 0)
+	if (port != NULL && *port == 0) {
 		*port = defaultport;
+	}
 
-	g_debug ("(%s) - host: %s", __func__, *host);
-	g_debug ("(%s) - port: %d", __func__, *port);
+	g_debug("(%s) - host: %s", __func__, (host && *host) ? *host : "(null)");
+	g_debug("(%s) - port: %d", __func__, port != NULL ? *port : 0);
 
 	return;
 }
@@ -541,7 +565,7 @@ guint16 remmina_public_get_keycode_for_keyval(GdkKeymap *keymap, guint keyval)
 gboolean remmina_public_get_modifier_for_keycode(GdkKeymap *keymap, guint16 keycode)
 {
 	TRACE_CALL(__func__);
-	if (keycode > 0) return FALSE;
+	if (keycode == 0) return FALSE;
 #ifdef GDK_WINDOWING_X11
 	return gdk_x11_keymap_key_is_modifier(keymap, keycode);
 #else

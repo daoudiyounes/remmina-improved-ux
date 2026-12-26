@@ -1713,7 +1713,7 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 	gint optval;
 #endif
 	// Handle IPv4 / IPv6 dual stack
-	char *hostname;
+	char *hostname = NULL;
 	struct addrinfo hints,*aitop,*ai;
 	char ipstr[INET6_ADDRSTRLEN];
 	void *addr4=NULL;
@@ -1745,10 +1745,20 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 
 	/* Set connection host/port */
 	if (ssh->is_tunnel) {
+		if (ssh->server == NULL || ssh->server[0] == '\0') {
+			ssh->error = g_strdup("Invalid or empty SSH server address");
+			REMMINA_DEBUG("%s", ssh->error);
+			return FALSE;
+		}
 		ssh_options_set(ssh->session, SSH_OPTIONS_HOST, ssh->server);
 		ssh_options_set(ssh->session, SSH_OPTIONS_PORT, &ssh->port);
 		REMMINA_DEBUG("Setting SSH_OPTIONS_HOST to %s and SSH_OPTIONS_PORT to %d", ssh->server, ssh->port);
 	} else {
+		if (ssh->tunnel_entrance_host[0] == '\0') {
+			ssh->error = g_strdup("Invalid or empty SSH server address");
+			REMMINA_DEBUG("%s", ssh->error);
+			return FALSE;
+		}
 		ssh_options_set(ssh->session, SSH_OPTIONS_HOST, ssh->tunnel_entrance_host);
 		ssh_options_set(ssh->session, SSH_OPTIONS_PORT, &ssh->tunnel_entrance_port);
 		REMMINA_DEBUG("Setting SSH_OPTIONS_HOST to %s and SSH_OPTIONS_PORT to %d", ssh->tunnel_entrance_host, ssh->tunnel_entrance_port);
@@ -1917,10 +1927,15 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 	if (ssh_connect(ssh->session)) {
 		unsigned short int success = 0;
 
-		// Run the DNS resolution 
+		// Run the DNS resolution
 		// First retrieve host from the ssh->session structure
-		ssh_options_get(ssh->session, SSH_OPTIONS_HOST, &hostname);
-		unsigned int set_port;
+		if (ssh_options_get(ssh->session, SSH_OPTIONS_HOST, &hostname) != SSH_OK || hostname == NULL || hostname[0] == '\0') {
+			ssh->error = g_strdup("SSH hostname is not set or invalid");
+			REMMINA_DEBUG("%s", ssh->error);
+			ssh_string_free_char(hostname);
+			return FALSE;
+		}
+		unsigned int set_port = 0;
 		ssh_options_get_port(ssh->session, &set_port);
 		// Call getaddrinfo
 		memset(&hints, 0, sizeof(hints));
@@ -1960,6 +1975,7 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 			if ((getaddrinfo(hostname, NULL, &hints, &aitop)) != 0) {
 				ssh->error = g_strdup_printf("Could not resolve hostname %s to IPv4", hostname);
 				REMMINA_DEBUG(ssh->error);
+				ssh_string_free_char(hostname);
 				return FALSE;
 			}
 			else {
@@ -1985,6 +2001,7 @@ remmina_ssh_init_session(RemminaSSH *ssh)
 				freeaddrinfo(aitop);
 			}
 		}
+		ssh_string_free_char(hostname);
 		if (success == 0){
 			return FALSE;
 		}
@@ -2094,11 +2111,12 @@ remmina_ssh_init_from_file(RemminaSSH *ssh, RemminaFile *remminafile, gboolean i
 		REMMINA_DEBUG("server:port = %s, server = %s, port = %d", server, ssh->server, ssh->port);
 	}
 
-	if (ssh->server[0] == '\0') {
+	if (ssh->server == NULL || ssh->server[0] == '\0') {
 		g_free(ssh->server);
+		ssh->server = NULL;
 		// ???
 		REMMINA_DEBUG("Calling remmina_public_get_server_port");
-		remmina_public_get_server_port(server, 0, &ssh->server, NULL);
+		remmina_public_get_server_port(server, 0, &ssh->server, &ssh->port);
 	}
 
 	REMMINA_DEBUG("Initialized SSH struct from file with ssh->server = %s and SSH->port = %d", ssh->server, ssh->port);
@@ -2442,7 +2460,7 @@ remmina_ssh_tunnel_main_thread_proc(gpointer data)
 		}
 
 		channel = remmina_ssh_tunnel_create_forward_channel(tunnel);
-		if (!tunnel) {
+		if (!channel) {
 			close(sock);
 			tunnel->thread = 0;
 			return NULL;
@@ -3050,7 +3068,17 @@ remmina_ssh_shell_thread(gpointer data)
 		return NULL;
 	}
 
-	ssh_channel_request_pty(channel);
+#if LIBSSH_VERSION_INT >= SSH_VERSION_INT(0, 11, 0)
+	// Avoid inheriting terminal modes from Remmina's stdin. Send only TTY_OP_END
+	// (0x00) so the remote server keeps its default PTY modes.
+	const unsigned char tty_modes[] = { 0 };
+	ret = ssh_channel_request_pty_size_modes(channel, "xterm", 80, 24, tty_modes, sizeof(tty_modes));
+#else
+	ret = ssh_channel_request_pty(channel);
+#endif
+	if (ret != SSH_OK) {
+		REMMINA_WARNING("Could not request PTY: %s", ssh_get_error(REMMINA_SSH(shell)->session));
+	}
 
 	// SSH Callbacks
 	struct ssh_callbacks_struct cb =
@@ -3075,6 +3103,7 @@ remmina_ssh_shell_thread(gpointer data)
 		ret = ssh_channel_request_x11(channel, 0, proto, cookie, 0);
 		if (ret != SSH_OK) {
 			REMMINA_WARNING("ssh_channel_request_x11 failed.");
+			UNLOCK_SSH(shell)
 			return NULL;
 		}
 	}
@@ -3139,6 +3168,7 @@ remmina_ssh_shell_thread(gpointer data)
 	shell->event = ssh_event_new();
 	if (shell->event == NULL) {
 		REMMINA_WARNING("Internal error in %s: Couldn't get a event.", __func__);
+		UNLOCK_SSH(shell)
 		return NULL;
 	}
 
@@ -3147,12 +3177,14 @@ remmina_ssh_shell_thread(gpointer data)
 	// Add the fd to the event and assign it the callback.
 	if (ssh_event_add_fd(shell->event, shell->slave, events, remmina_ssh_cp_to_ch_cb, shell) != SSH_OK) {
 		REMMINA_WARNING("Internal error in %s: Couldn't add an fd to the event.", __func__);
+		UNLOCK_SSH(shell)
 		return NULL;
 	}
 
 	// Remove the poll handle from session and assign them to the event.
 	if (ssh_event_add_session(shell->event, REMMINA_SSH(shell)->session) != SSH_OK) {
 		REMMINA_WARNING("Internal error in %s: Couldn't add the session to the event.", __func__);
+		UNLOCK_SSH(shell)
 		return NULL;
 	}
 

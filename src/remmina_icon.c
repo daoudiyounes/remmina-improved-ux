@@ -62,6 +62,7 @@
 typedef struct _RemminaIcon {
 	AppIndicator *	icon;
 	gboolean	indicator_connected;
+	gboolean	indicator_was_connected;
 #ifdef HAVE_LIBAVAHI_CLIENT
 	RemminaAvahi *	avahi;
 #endif
@@ -75,6 +76,7 @@ static RemminaIcon remmina_icon =
 void remmina_icon_destroy(void)
 {
 	TRACE_CALL(__func__);
+	remmina_icon.indicator_was_connected = FALSE;
 	if (remmina_icon.icon) {
 		app_indicator_set_status(remmina_icon.icon, APP_INDICATOR_STATUS_PASSIVE);
 		remmina_icon.icon = NULL;
@@ -299,9 +301,20 @@ static void remmina_icon_create_autostart_file(void)
 	gchar *autostart_dir;
 	autostart_dir = g_strdup_printf("%s/.config/autostart", g_get_home_dir());
 
-	// If autostart file already exists, return
+	// If autostart file already exists, ensure TryExec is present for non-Flatpak installs and return
 	// If not, check if the autostart directory exists
 	if (g_file_test(remmina_icon.autostart_file, G_FILE_TEST_EXISTS)) {
+		if (!getenv("FLATPAK_ID")) {
+			GKeyFile *gkeyfile = g_key_file_new();
+			if (g_key_file_load_from_file(gkeyfile, remmina_icon.autostart_file, G_KEY_FILE_NONE, NULL)) {
+				g_autofree gchar *try_exec = g_key_file_get_string(gkeyfile, "Desktop Entry", "TryExec", NULL);
+				if (try_exec == NULL || try_exec[0] == '\0') {
+					g_key_file_set_string(gkeyfile, "Desktop Entry", "TryExec", "remmina");
+					remmina_icon_save_autostart_file(gkeyfile);
+				}
+			}
+			g_key_file_free(gkeyfile);
+		}
 		g_free(autostart_dir);
 		return;
 	}
@@ -326,7 +339,8 @@ static void remmina_icon_create_autostart_file(void)
 	if (getenv("FLATPAK_ID")){
 		g_key_file_set_string(gkeyfile, "Desktop Entry", "Exec", "flatpak run org.remmina.Remmina -i");
 	}
-	else{
+	else {
+		g_key_file_set_string(gkeyfile, "Desktop Entry", "TryExec", "remmina");
 		g_key_file_set_string(gkeyfile, "Desktop Entry", "Exec", "remmina -i");
 	}
 	g_key_file_set_boolean(gkeyfile, "Desktop Entry", "Terminal", FALSE);
@@ -368,12 +382,24 @@ gboolean remmina_icon_is_available(void)
 	return TRUE;
 }
 
+/* Panel hosts can disappear while the screen is locked. Once the tray has
+ * worked, keep the application alive so it can register again on unlock.
+ * Do not change is_available(): callers needing current visibility still
+ * need to know when the panel is disconnected. */
+gboolean remmina_icon_should_keep_running(void)
+{
+	return remmina_icon.icon && !remmina_pref.disable_tray_icon &&
+	       (remmina_icon.indicator_connected || remmina_icon.indicator_was_connected);
+}
+
 static void
 remmina_icon_connection_changed_cb(AppIndicator *indicator, gboolean connected, gpointer data)
 {
 	TRACE_CALL(__func__);
 	REMMINA_DEBUG("Indicator connection changed to: %d", connected);
 	remmina_icon.indicator_connected = connected;
+	if (connected)
+		remmina_icon.indicator_was_connected = TRUE;
 }
 
 void remmina_icon_init(void)
@@ -497,9 +523,12 @@ void remmina_icon_set_autostart(gboolean autostart)
 			g_key_file_set_string(gkeyfile, "Desktop Entry", "Name", _("Remmina Applet"));
 			// TRANSLATORS: Applet comment/description as per the Freedesktop Desktop entry specification https://specifications.freedesktop.org/desktop-entry-spec/latest/
 			g_key_file_set_string(gkeyfile, "Desktop Entry", "Comment", _("Connect to remote desktops through the applet menu"));
+			if (!getenv("FLATPAK_ID")) {
+				g_key_file_set_string(gkeyfile, "Desktop Entry", "TryExec", "remmina");
+			}
 			remmina_icon_save_autostart_file(gkeyfile);
-			g_key_file_free(gkeyfile);
 		}
+		g_key_file_free(gkeyfile);
 	}
 	else {
 		REMMINA_WARNING("Cannot load remmina icon autostart file. Uncheck Preferences -> Applet -> No Tray Icon to recreate it.");
@@ -510,6 +539,7 @@ void remmina_icon_set_autostart(gboolean autostart)
 void remmina_icon_init(void) {};
 void remmina_icon_destroy(void) {};
 gboolean remmina_icon_is_available(void) {return FALSE;};
+gboolean remmina_icon_should_keep_running(void) {return FALSE;};
 void remmina_icon_populate_menu(void) {};
 void remmina_icon_set_autostart(gboolean autostart) {} ;
 gboolean remmina_icon_is_autostart(void) {return FALSE;};

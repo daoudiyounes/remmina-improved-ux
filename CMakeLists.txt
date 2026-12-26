@@ -36,7 +36,7 @@ cmake_policy(SET CMP0048 NEW)
 
 project(
   Remmina
-  VERSION 1.4.43
+  VERSION 1.4.44
   DESCRIPTION "The Gtk Remote Desktop Client"
   LANGUAGES C CXX
 )
@@ -379,6 +379,9 @@ if(SNAP_BUILD)
   if(NOT DEFINED REMMINA_SNAP_APP_ID)
 	set(REMMINA_SNAP_APP_ID "remmina_remmina")
   endif()
+  set(REMMINA_CLASS_ID "${REMMINA_SNAP_APP_ID}")
+else()
+  set(REMMINA_CLASS_ID "${REMMINA_APP_ID}")
 endif()
 
 # Uninstall support

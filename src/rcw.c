@@ -85,7 +85,11 @@ G_DEFINE_TYPE(RemminaConnectionWindow, rcw, GTK_TYPE_WINDOW)
 
 #define MOTION_TIME 100
 
+#ifdef GDK_WINDOWING_WAYLAND
 #define IS_WAYLAND(widget) (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(widget))))
+#else
+#define IS_WAYLAND(widget) FALSE
+#endif
 
 /* default timeout used to hide the floating toolbar when switching profile */
 #define TB_HIDE_TIME_TIME 1500
@@ -191,8 +195,10 @@ typedef struct _RemminaConnectionObject {
 
 	gboolean			connected;
 	gboolean			dynres_unlocked;
+	gboolean			start_dynres_applied;
 
 	gulong				deferred_open_size_allocate_handler;
+	guint				auto_close_timeout_id;
 } RemminaConnectionObject;
 
 G_DEFINE_TYPE(MultimonWindow, multimon_window, GTK_TYPE_WINDOW)
@@ -483,18 +489,21 @@ static RemminaScaleMode get_current_allowed_scale_mode(RemminaConnectionObject *
 	plugin_has_dynres = remmina_protocol_widget_query_feature_by_type(REMMINA_PROTOCOL_WIDGET(cnnobj->proto),
 									  REMMINA_PROTOCOL_FEATURE_TYPE_DYNRESUPDATE);
 
-	is_multimon = remmina_protocol_widget_get_multimon(REMMINA_PROTOCOL_WIDGET(cnnobj->proto));
+	is_multimon = (remmina_protocol_widget_get_multimon(REMMINA_PROTOCOL_WIDGET(cnnobj->proto)) >= 1) &&
+		      remmina_protocol_widget_query_feature_by_type(REMMINA_PROTOCOL_WIDGET(cnnobj->proto),
+								    REMMINA_PROTOCOL_FEATURE_TYPE_MULTIMON);
 
 	plugin_can_scale = remmina_protocol_widget_query_feature_by_type(REMMINA_PROTOCOL_WIDGET(cnnobj->proto),
 									 REMMINA_PROTOCOL_FEATURE_TYPE_SCALE);
 
-	/* force switch scale mode when auto and unlocked */
-	if (remmina_pref.start_dynres && plugin_has_dynres && cnnobj->dynres_unlocked && scalemode == REMMINA_PROTOCOL_WIDGET_SCALE_MODE_NONE) {
+	// Apply start_dynres only once per connection when dynamic resolution becomes unlocked.
+	if (remmina_pref.start_dynres && !cnnobj->start_dynres_applied && plugin_has_dynres && cnnobj->dynres_unlocked && scalemode == REMMINA_PROTOCOL_WIDGET_SCALE_MODE_NONE) {
+		cnnobj->start_dynres_applied = TRUE;
 		rco_change_scalemode(cnnobj, TRUE, FALSE);
 		scalemode = remmina_protocol_widget_get_current_scale_mode(REMMINA_PROTOCOL_WIDGET(cnnobj->proto));
 	}
 
-	if (is_multimon && scalemode == REMMINA_PROTOCOL_WIDGET_SCALE_MODE_NONE) {
+	if (is_multimon && plugin_has_dynres && cnnobj->dynres_unlocked && scalemode == REMMINA_PROTOCOL_WIDGET_SCALE_MODE_NONE) {
 		scalemode = REMMINA_PROTOCOL_WIDGET_SCALE_MODE_DYNRES;
 	}
 
@@ -1480,6 +1489,17 @@ static void rcw_switch_viewmode(RemminaConnectionWindow *cnnwin, int newmode)
 		}
 		newwin = rcw_create_fullscreen(GTK_WINDOW(cnnwin), cnnwin->priv->fss_view_mode);
 		rcw_migrate(cnnwin, newwin);
+		/* rcw_migrate() has replaced the connection window, so the
+		 * MultimonWindow set built for the old one is gone. Rebuild it here,
+		 * otherwise re-entering fullscreen covers only the main monitor.
+		 * The initial connection path does this in rcw_open_from_file_full(),
+		 * but every later fullscreen toggle arrives through this function. */
+		{
+			RemminaConnectionObject *mmcnnobj = rcw_get_visible_cnnobj(newwin);
+
+			if (mmcnnobj != NULL && remmina_file_get_int(mmcnnobj->remmina_file, "multimon", 0))
+				rcw_create_widget_areas(mmcnnobj);
+		}
 		if (old_mode == SCROLLED_WINDOW_MODE) {
 			newwin->priv->ss_maximized = (s & GDK_WINDOW_STATE_MAXIMIZED) ? TRUE : FALSE;
 			newwin->priv->ss_width = old_width;
@@ -1511,6 +1531,10 @@ static void rcw_toolbar_fullscreen(GtkToolItem *toggle, RemminaConnectionWindow 
 
 	if (!(cnnobj = rcw_get_visible_cnnobj(cnnwin))) return;
 
+	if (toggle) {
+		g_object_ref(toggle);
+	}
+
 	RemminaProtocolWidget *gp = REMMINA_PROTOCOL_WIDGET(cnnobj->proto);
 
 	if (remmina_protocol_widget_get_multimon(gp) >= 1) {
@@ -1527,14 +1551,22 @@ static void rcw_toolbar_fullscreen(GtkToolItem *toggle, RemminaConnectionWindow 
 			}
 			rcw_switch_viewmode(cnnwin, cnnwin->priv->fss_view_mode);
 		} else {
+			/* Leaving fullscreen must not persist multimon=0 into the profile.
+			 * The multi monitor preference is owned by the multi monitor
+			 * toolbar button (rcw_toolbar_multi_monitor_mode()); writing it
+			 * here silently disabled spanning for this connection and every
+			 * later one, since remmina_protocol_widget_get_multimon() reads
+			 * the value straight back out of the file. */
 			rcw_switch_viewmode(cnnwin, SCROLLED_WINDOW_MODE);
-			remmina_file_set_int(cnnobj->remmina_file, "multimon", 0);
-			remmina_file_save(cnnobj->remmina_file);
 		}
 	} else if (gtk_toggle_tool_button_get_active(GTK_TOGGLE_TOOL_BUTTON(cnnwin->priv->toolitem_multimon))) {
 		rcw_switch_viewmode(cnnwin, cnnwin->priv->fss_view_mode);
 	} else {
 		rcw_switch_viewmode(cnnwin, SCROLLED_WINDOW_MODE);
+	}
+
+	if (toggle) {
+		g_object_unref(toggle);
 	}
 }
 
@@ -1815,6 +1847,7 @@ static void rco_change_scalemode(RemminaConnectionObject *cnnobj, gboolean bdyn,
 	else
 		scalemode = REMMINA_PROTOCOL_WIDGET_SCALE_MODE_NONE;
 
+	cnnobj->start_dynres_applied = TRUE;
 	remmina_protocol_widget_set_current_scale_mode(REMMINA_PROTOCOL_WIDGET(cnnobj->proto), scalemode);
 	remmina_file_set_int(cnnobj->remmina_file, "scale", scalemode);
 	gtk_widget_set_sensitive(GTK_WIDGET(priv->scaler_option_button), scalemode == REMMINA_PROTOCOL_WIDGET_SCALE_MODE_SCALED);
@@ -1934,18 +1967,24 @@ static void rcw_toolbar_multi_monitor_mode(GtkToolItem *toggle, RemminaConnectio
 
 	if (!(cnnobj = rcw_get_visible_cnnobj(cnnwin))) return;
 
+	if (toggle) {
+		g_object_ref(toggle);
+	}
+
 	if (gtk_toggle_tool_button_get_active(GTK_TOGGLE_TOOL_BUTTON(toggle))) {
 		REMMINA_DEBUG("Saving multimon as 1");
 		remmina_file_set_int(cnnobj->remmina_file, "multimon", 1);
 		remmina_file_save(cnnobj->remmina_file);
 		cnnwin->priv->multi_mon = TRUE;
 		if (cnnwin->priv->view_mode == VIEWPORT_FULLSCREEN_MODE || cnnwin->priv->view_mode == SCROLLED_FULLSCREEN_MODE) {
-			RemminaConnectionWindow* newwin = rcw_create_fullscreen(NULL, cnnwin->priv->view_mode);
+			RemminaConnectionWindow *newwin = rcw_create_fullscreen(NULL, cnnwin->priv->view_mode);
 			rcw_migrate(cnnwin, newwin);
 			cnnwin = newwin;
+		} else {
+			rcw_switch_viewmode(cnnwin, cnnwin->priv->fss_view_mode);
+			cnnwin = cnnobj->cnnwin;
 		}
- 		gtk_toggle_tool_button_set_active(GTK_TOGGLE_TOOL_BUTTON(cnnwin->priv->toolitem_fullscreen), TRUE);
-		
+
 		remmina_protocol_widget_call_feature_by_type(REMMINA_PROTOCOL_WIDGET(cnnobj->proto),
 				REMMINA_PROTOCOL_FEATURE_TYPE_MULTIMON, 0);
 		rcw_create_widget_areas(cnnobj);
@@ -1956,6 +1995,10 @@ static void rcw_toolbar_multi_monitor_mode(GtkToolItem *toggle, RemminaConnectio
 		remmina_protocol_widget_call_feature_by_type(REMMINA_PROTOCOL_WIDGET(cnnobj->proto),
 				REMMINA_PROTOCOL_FEATURE_TYPE_MULTIMON, 0);
 		rcw_toolbar_fullscreen(NULL, cnnwin);
+	}
+
+	if (toggle) {
+		g_object_unref(toggle);
 	}
 }
 
@@ -2517,8 +2560,10 @@ static void rcw_toolbar_screenshot(GtkToolItem *toggle, RemminaConnectionWindow 
 		height = gdk_window_get_height(active_window);
 
 		screenshot = gdk_pixbuf_get_from_window(active_window, 0, 0, width, height);
-		if (screenshot == NULL)
+		if (screenshot == NULL){
 			g_print("gdk_pixbuf_get_from_window failed\n");
+			return;
+		}
 
 		// Transfer the PixBuf in the main clipboard selection
 		if (denyclip && (g_strcmp0(denyclip, "true")))
@@ -2985,9 +3030,11 @@ rcw_create_toolbar(RemminaConnectionWindow *cnnwin, gint mode, gboolean is_float
 
 	toolitem = gtk_tool_button_new(NULL, "_Edit_pref");
 	gtk_tool_button_set_icon_name(GTK_TOOL_BUTTON(toolitem), "org.remmina.Remmina-document-properties-symbolic");
-	rcw_set_tooltip(GTK_WIDGET(toolitem), _("Edit Preferences"), remmina_pref.shortcutkey_screenshot, 0);
+	gtk_tool_item_set_tooltip_text(toolitem, _("Edit Preferences"));
 	gtk_toolbar_insert(GTK_TOOLBAR(toolbar), toolitem, -1);
 	g_signal_connect(G_OBJECT(toolitem), "clicked", G_CALLBACK(rcw_toolbar_edit_pref), cnnwin);
+	if (kioskmode)
+		gtk_widget_set_no_show_all(GTK_WIDGET(toolitem), TRUE);
 	priv->toolitem_edit_pref = toolitem;
 
 	/* Separator */
@@ -3133,6 +3180,14 @@ static void rco_update_toolbar(RemminaConnectionObject *cnnobj)
 	gtk_toggle_tool_button_set_active(GTK_TOGGLE_TOOL_BUTTON(toolitem),
 					  remmina_file_get_int(cnnobj->remmina_file, "keyboard_grab", FALSE));
 
+
+	const gchar *protocol = remmina_file_get_string(cnnobj->remmina_file, "protocol");
+	if (g_strcmp0(protocol, "SFTP") == 0 || g_strcmp0(protocol, "SSH") == 0) {
+		gtk_widget_set_sensitive(GTK_WIDGET(priv->toolitem_grab), FALSE);
+		gtk_toggle_tool_button_set_active(GTK_TOGGLE_TOOL_BUTTON(priv->toolitem_grab), FALSE);
+		remmina_file_set_int(cnnobj->remmina_file, "keyboard_grab", FALSE);
+	}
+
 	toolitem = priv->toolitem_invert_scroll;
 	if (toolitem) {
 		gint hasinvertscroll = remmina_protocol_widget_query_feature_by_type(REMMINA_PROTOCOL_WIDGET(cnnobj->proto),
@@ -3140,12 +3195,6 @@ static void rco_update_toolbar(RemminaConnectionObject *cnnobj)
 		gtk_widget_set_sensitive(GTK_WIDGET(toolitem), hasinvertscroll && cnnobj->connected);
 		gtk_toggle_tool_button_set_active(GTK_TOGGLE_TOOL_BUTTON(toolitem),
 						  remmina_file_get_int(cnnobj->remmina_file, "invert_scroll", FALSE));
-	}
-	const gchar *protocol = remmina_file_get_string(cnnobj->remmina_file, "protocol");
-	if (g_strcmp0(protocol, "SFTP") == 0 || g_strcmp0(protocol, "SSH") == 0) {
-		gtk_widget_set_sensitive(GTK_WIDGET(toolitem), FALSE);
-		gtk_toggle_tool_button_set_active(GTK_TOGGLE_TOOL_BUTTON(toolitem), FALSE);
-		remmina_file_set_int(cnnobj->remmina_file, "keyboard_grab", FALSE);
 	}
 
 	toolitem = priv->toolitem_preferences;
@@ -3161,7 +3210,7 @@ static void rco_update_toolbar(RemminaConnectionObject *cnnobj)
 
 	gtk_widget_set_sensitive(GTK_WIDGET(priv->toolitem_screenshot), cnnobj->connected);
 
-	if (cnnobj->remmina_file != NULL && cnnobj->remmina_file->filename != NULL) {
+	if (!kioskmode && cnnobj->remmina_file != NULL && cnnobj->remmina_file->filename != NULL) {
 		gtk_widget_show(GTK_WIDGET(cnnobj->cnnwin->priv->toolitem_edit_pref));
 	}
 
@@ -3760,11 +3809,10 @@ static gboolean rcw_state_event(GtkWidget *widget, GdkEventWindowState *event, g
 	} else if (event->changed_mask & GDK_WINDOW_STATE_FOCUSED &&
 		       event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN &&
 			   event->new_window_state & GDK_WINDOW_STATE_FOCUSED) {
- 		// This is an ugly trick to keep the main window above even after lose focus every time (otherwise this works only one)
-		gtk_window_set_keep_above(GTK_WINDOW(cnnwin), FALSE);
-	    gtk_window_set_keep_above(GTK_WINDOW(cnnwin), TRUE);
 		// restore other multimonitor windows if any
-		rcw_restore_widget_areas(cnnwin);
+		if (cnnwin->priv->multimon_areas != NULL) {
+			rcw_restore_widget_areas(cnnwin);
+		}
 	}
 	if (event->changed_mask & GDK_WINDOW_STATE_FOCUSED) {
 		if (event->new_window_state & GDK_WINDOW_STATE_FOCUSED)
@@ -3984,12 +4032,21 @@ static void rco_closewin(RemminaProtocolWidget *gp)
 	    return;
 	}
 
+	if (cnnobj->auto_close_timeout_id != 0) {
+		g_source_remove(cnnobj->auto_close_timeout_id);
+		cnnobj->auto_close_timeout_id = 0;
+	}
+
 	if (cnnobj && cnnobj->scrolled_container && REMMINA_IS_SCROLLED_VIEWPORT(cnnobj->scrolled_container)) {
 		REMMINA_DEBUG("deleting motion");
 		remmina_scrolled_viewport_remove_motion(REMMINA_SCROLLED_VIEWPORT(cnnobj->scrolled_container));
 	}
 
 	if (cnnobj && cnnobj->cnnwin) {
+		if (cnnobj->cnnwin->priv && cnnobj->cnnwin->priv->grab_realize_source_id) {
+			g_source_remove(cnnobj->cnnwin->priv->grab_realize_source_id);
+			cnnobj->cnnwin->priv->grab_realize_source_id = 0;
+		}
 		page_to_remove = nb_find_page_by_cnnobj(cnnobj->cnnwin->priv->notebook, cnnobj);
 		if (page_to_remove) {
 			GtkWidget *parent = cnnobj->scrolled_container ? gtk_widget_get_parent(cnnobj->scrolled_container) : NULL;
@@ -4052,10 +4109,6 @@ static void rco_closewin(RemminaProtocolWidget *gp)
 		}
 	}
 	if (cnnobj) {
-		if (cnnobj->cnnwin && cnnobj->cnnwin->priv && cnnobj->cnnwin->priv->grab_realize_source_id) {
-			g_source_remove(cnnobj->cnnwin->priv->grab_realize_source_id);
-			cnnobj->cnnwin->priv->grab_realize_source_id = 0;
-		}
 		cnnobj->remmina_file = NULL;
 		g_free(cnnobj);
 		gp->cnnobj = NULL;
@@ -4155,6 +4208,9 @@ static GtkWidget *rco_create_tab_label(RemminaConnectionObject *cnnobj)
 	gtk_box_pack_start(GTK_BOX(hbox), widget, FALSE, FALSE, 0);
 
 	gchar* label = g_strdup(remmina_file_get_string(cnnobj->remmina_file, "name"));
+	if (label == NULL){
+		label = g_strdup("");
+	}
 	if (strlen(label) > 100){
 		label[99] = 0;
 	}
@@ -4818,7 +4874,7 @@ static gboolean rcw_hostkey_func(RemminaProtocolWidget *gp, guint keyval, gboole
 				return FALSE;
 
 			gsvwin = gtk_widget_get_window(GTK_WIDGET(gsv));
-			if (!gsv)
+			if (!gsvwin)
 				return FALSE;
 
 			if (keyval == GDK_KEY_Up || keyval == GDK_KEY_Down) {
@@ -4846,7 +4902,6 @@ static gboolean rcw_hostkey_func(RemminaProtocolWidget *gp, guint keyval, gboole
 		case SCROLLED_FULLSCREEN_MODE:
 		case VIEWPORT_FULLSCREEN_MODE:
 			rcw_switch_viewmode(cnnobj->cnnwin, SCROLLED_WINDOW_MODE);
-			rcw_create_widget_areas(cnnobj);
 			break;
 		default:
 			break;
@@ -4967,8 +5022,9 @@ static gboolean rcw_delayed_window_present(gpointer user_data)
 	if (cnnwin) {
 		gtk_window_present_with_time(GTK_WINDOW(cnnwin), (guint32)(g_get_monotonic_time() / 1000));
 		rcw_grab_focus(cnnwin);
+		cnnwin->priv->dwp_eventsourceid = 0;
 	}
-	cnnwin->priv->dwp_eventsourceid = 0;
+	
 	return G_SOURCE_REMOVE;
 }
 
@@ -5018,6 +5074,18 @@ static void cb_lasterror_confirmed(void *cbdata, int btn)
 	rco_closewin((RemminaProtocolWidget *)cbdata);
 }
 
+static gboolean rco_auto_close_timeout_cb(gpointer user_data)
+{
+	TRACE_CALL(__func__);
+	RemminaProtocolWidget *gp = REMMINA_PROTOCOL_WIDGET(user_data);
+
+	if (gp && gp->cnnobj) {
+		gp->cnnobj->auto_close_timeout_id = 0;
+		rco_closewin(gp);
+	}
+	return G_SOURCE_REMOVE;
+}
+
 static void rco_on_disconnect(RemminaProtocolWidget *gp, gpointer data)
 {
 	TRACE_CALL(__func__);
@@ -5061,19 +5129,35 @@ static void rco_on_disconnect(RemminaProtocolWidget *gp, gpointer data)
 	}
 
 	if (remmina_protocol_widget_has_error(gp)) {
-		/* We cannot close window immediately, but we must show a message panel */
-		RemminaMessagePanel *mp;
-		/* Destroy scrolled_container (and viewport) and all its children the plugin created
-		 * on it, so they will not receive GUI signals */
-		if (cnnobj->scrolled_container) {
-			gtk_widget_destroy(cnnobj->scrolled_container);
-			cnnobj->scrolled_container = NULL;
+		if (remmina_pref.auto_close_disconnected_tab && remmina_pref.auto_close_disconnected_tab_timeout <= 0) {
+			// Auto-close immediately without waiting for user confirmation.
+			REMMINA_DEBUG("Auto-closing disconnected tab immediately (error: %s)",
+				      remmina_protocol_widget_get_error_message(gp));
+			rco_closewin(gp);
+		} else {
+			/* We cannot close window immediately, but we must show a message panel */
+			RemminaMessagePanel *mp;
+			/* Destroy scrolled_container (and viewport) and all its children the plugin created
+			 * on it, so they will not receive GUI signals */
+			if (cnnobj->scrolled_container) {
+				gtk_widget_destroy(cnnobj->scrolled_container);
+				cnnobj->scrolled_container = NULL;
+			}
+			cnnobj->viewport = NULL;
+			mp = remmina_message_panel_new();
+			remmina_message_panel_setup_message(mp, remmina_protocol_widget_get_error_message(gp), cb_lasterror_confirmed, gp);
+			rco_show_message_panel(gp->cnnobj, mp);
+			if (remmina_pref.auto_close_disconnected_tab && remmina_pref.auto_close_disconnected_tab_timeout > 0) {
+				if (cnnobj->auto_close_timeout_id != 0) {
+					g_source_remove(cnnobj->auto_close_timeout_id);
+				}
+				cnnobj->auto_close_timeout_id = g_timeout_add_seconds(
+					(guint)remmina_pref.auto_close_disconnected_tab_timeout,
+					rco_auto_close_timeout_cb,
+					gp);
+			}
+			REMMINA_DEBUG("Could not disconnect");
 		}
-		cnnobj->viewport = NULL;
-		mp = remmina_message_panel_new();
-		remmina_message_panel_setup_message(mp, remmina_protocol_widget_get_error_message(gp), cb_lasterror_confirmed, gp);
-		rco_show_message_panel(gp->cnnobj, mp);
-		REMMINA_DEBUG("Could not disconnect");
 	} else {
 		rco_closewin(gp);
 		REMMINA_DEBUG("Disconnected");
@@ -5684,7 +5768,7 @@ static gboolean rcw_map_event_fullscreen_monitor(GtkWidget *widget, GdkEvent *ev
 	gdk_window_set_fullscreen_mode(me,
 									GDK_FULLSCREEN_ON_CURRENT_MONITOR);
 	gdk_window_fullscreen_on_monitor(me, w->priv->monitor);
-	gdk_window_set_keep_above(me, TRUE);
+	gdk_window_raise(me);
 	gdk_window_set_accept_focus(me, TRUE);
 
 	return TRUE;
@@ -6013,10 +6097,12 @@ static gboolean rcw_active_connection_changed(GtkWidget *widget, gpointer data)
 				for (guint i = 0; i < priv->multimon_areas->len; i++) {
 					MultimonWindow *fswin = g_ptr_array_index(priv->multimon_areas, i);
 					if (fswin != NULL && G_IS_OBJECT(fswin) && fswin->priv != NULL && fswin->priv->monitor != priv->multimon_main_monitor) {
-						gtk_window_set_keep_above(GTK_WINDOW(fswin), FALSE);
+						GdkWindow *win = gtk_widget_get_window(GTK_WIDGET(fswin));
+						if (win != NULL) {
+							gdk_window_lower(win);
+						}
 					}
 				}
-				gtk_window_set_keep_above(GTK_WINDOW(receiver), FALSE);
 			}
 		}
 		return TRUE;
@@ -6083,9 +6169,13 @@ static void rcw_restore_widget_areas(RemminaConnectionWindow*cnnwin) {
 					gtk_widget_show(GTK_WIDGET(fswin));
 				}
 			}
-			// needed to raise again in case other connection is using fullscreen on same monitor(s)
-			gtk_window_set_keep_above(GTK_WINDOW(fswin), FALSE);
-			gtk_window_set_keep_above(GTK_WINDOW(fswin), TRUE);
+			// Raise again in case another connection is using fullscreen on the same monitor(s)
+			if (!IS_WAYLAND(fswin)) {
+				GdkWindow *win = gtk_widget_get_window(GTK_WIDGET(fswin));
+				if (win != NULL) {
+					gdk_window_raise(win);
+				}
+			}
 		}
 	}	
 	if (IS_WAYLAND(cnnwin)) {

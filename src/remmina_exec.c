@@ -147,7 +147,7 @@ void remmina_application_condexit(RemminaCondExitType why)
 	switch (why) {
 	case REMMINA_CONDEXIT_ONDISCONNECT:
 		// A connection has disconnected, should we exit remmina ?
-		if (remmina_widget_pool_count() < 1 && !remmina_main_get_window() && !remmina_icon_is_available())
+		if (remmina_widget_pool_count() < 1 && !remmina_main_get_window() && !remmina_icon_should_keep_running())
 			remmina_exec_exitremmina();
 		break;
 	case REMMINA_CONDEXIT_ONMAINWINDELETE:
@@ -155,7 +155,7 @@ void remmina_application_condexit(RemminaCondExitType why)
 		if (kioskmode && kioskmode == TRUE)
 			remmina_exec_exitremmina();
 		// Main window has been deleted
-		if (remmina_widget_pool_count() < 1 && !remmina_icon_is_available())
+		if (remmina_widget_pool_count() < 1 && !remmina_icon_should_keep_running())
 			remmina_exec_exitremmina();
 		break;
 	case REMMINA_CONDEXIT_ONQUIT:
@@ -277,13 +277,14 @@ static void remmina_exec_connect(const gchar *data)
 	else if (strncmp("http://", data, 7) == 0 || strncmp("HTTP://", data, 7) == 0)
 		protocol = "WWW";
 
-	if (strncmp("file://", data, 6) == 0) {
+	if (strncmp("file://", data, 7) == 0) {
 		gchar *filename = g_filename_from_uri (data, NULL, &error);
 		if (filename != NULL) {
 			rcw_open_from_filename(filename);
-		} else
+		} else {
 			REMMINA_DEBUG ("Opening URI %s failed with error %s", data, error->message);
-		g_error_free(error);
+			g_error_free(error);
+		}
 		return;
 	}
 

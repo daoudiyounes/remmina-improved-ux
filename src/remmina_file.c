@@ -301,7 +301,7 @@ static void upgrade_sshkeys_202001(RemminaFile *remminafile)
 
 		ssh_enabled = remmina_file_get_int(remminafile, "ssh_enabled", 0);
 		val = remmina_file_get_string(remminafile, "protocol");
-		protocol_is_ssh = (strcmp(val, "SSH") == 0);
+		protocol_is_ssh = (g_strcmp0(val, "SSH") == 0);
 
 		upgrade_sshkeys_202001_mig_common_setting(remminafile, protocol_is_ssh, ssh_enabled, "stricthostkeycheck");
 		upgrade_sshkeys_202001_mig_common_setting(remminafile, protocol_is_ssh, ssh_enabled, "kex_algorithms");
@@ -976,7 +976,7 @@ remmina_file_get_state(RemminaFile *remminafile, const gchar *setting)
 				 setting, remminafile->statefile, error->message);
 		return NULL;
 	}
-	return val && val[0] ? val : NULL;
+	return val && val[0] ? g_steal_pointer(&val) : NULL;
 }
 
 void remmina_file_state_last_success(RemminaFile *remminafile)
