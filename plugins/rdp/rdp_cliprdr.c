@@ -1294,6 +1294,8 @@ CLIPRDR_FORMAT_LIST *remmina_rdp_cliprdr_get_client_format_list(RemminaProtocolW
 	GdkAtom *targets;
 	gboolean result = 0;
 	gboolean has_local_files = FALSE;
+	gboolean has_image = FALSE;
+	gboolean has_dib = FALSE;
 	gint loccount, srvcount;
 	gint formatId, i;
 	CLIPRDR_FORMAT *formats;
@@ -1322,7 +1324,7 @@ CLIPRDR_FORMAT_LIST *remmina_rdp_cliprdr_get_client_format_list(RemminaProtocolW
 	}
 	REMMINA_PLUGIN_DEBUG("gp=%p sending to server the following local clipboard content formats", gp);
 	if (result && loccount > 0) {
-		formats = (CLIPRDR_FORMAT *)malloc((loccount + 1) * sizeof(CLIPRDR_FORMAT));
+		formats = (CLIPRDR_FORMAT *)malloc((loccount + 2) * sizeof(CLIPRDR_FORMAT));
 		srvcount = 0;
 		for (i = 0; i < loccount; i++) {
 			formatId = remmina_rdp_cliprdr_get_format_from_gdkatom(targets[i]);
@@ -1332,14 +1334,32 @@ CLIPRDR_FORMAT_LIST *remmina_rdp_cliprdr_get_client_format_list(RemminaProtocolW
 				g_free(name);
 				formats[srvcount].formatId = formatId;
 				/* Registered formats are identified by name, not by id */
-				if (formatId == CB_FORMAT_PNG)
+				if (formatId == CB_FORMAT_PNG) {
 					formats[srvcount].formatName = "PNG";
-				else if (formatId == CB_FORMAT_JPEG)
+					has_image = TRUE;
+				} else if (formatId == CB_FORMAT_JPEG) {
 					formats[srvcount].formatName = "JFIF";
-				else
+					has_image = TRUE;
+				} else {
 					formats[srvcount].formatName = NULL;
+					if (formatId == CF_DIB) {
+						has_dib = TRUE;
+						has_image = TRUE;
+					}
+				}
 				srvcount++;
 			}
+		}
+		if (!has_image && gtk_targets_include_image(targets, loccount, FALSE)) {
+			has_image = TRUE;
+		}
+		// Announce CF_DIB when the clipboard offers an image (e.g. image/png only) without image/bmp,
+		// as most Windows applications require CF_DIB to paste images.
+		if (has_image && !has_dib) {
+			REMMINA_PLUGIN_DEBUG("synthesizing CF_DIB (%d) for local image clipboard", CF_DIB);
+			formats[srvcount].formatId = CF_DIB;
+			formats[srvcount].formatName = NULL;
+			srvcount++;
 		}
 		if (has_local_files) {
 #if FREERDP_VERSION_MAJOR >= 3
@@ -1466,34 +1486,38 @@ void remmina_rdp_cliprdr_get_clipboard_data(RemminaProtocolWidget *gp, RemminaPl
 			}
 			case CB_FORMAT_PNG:
 			{
-				gchar *data;
+				gchar *data = NULL;
 				gsize buffersize;
-				if (gdk_pixbuf_save_to_buffer(image, &data, &buffersize, "png", NULL, NULL) == FALSE){
-					break;
+				if (gdk_pixbuf_save_to_buffer(image, &data, &buffersize, "png", NULL, NULL)) {
+					outbuf = (UINT8 *)malloc(buffersize);
+					if (outbuf) {
+						memcpy(outbuf, data, buffersize);
+						size = buffersize;
+					}
+					g_free(data);
 				}
-				outbuf = (UINT8 *)malloc(buffersize);
-				memcpy(outbuf, data, buffersize);
-				size = buffersize;
 				g_object_unref(image);
 				break;
 			}
 			case CB_FORMAT_JPEG:
 			{
-				gchar *data;
+				gchar *data = NULL;
 				gsize buffersize;
-				if (gdk_pixbuf_save_to_buffer(image, &data, &buffersize, "jpeg", NULL, NULL) == FALSE){
-					break;
+				if (gdk_pixbuf_save_to_buffer(image, &data, &buffersize, "jpeg", NULL, NULL)) {
+					outbuf = (UINT8 *)malloc(buffersize);
+					if (outbuf) {
+						memcpy(outbuf, data, buffersize);
+						size = buffersize;
+					}
+					g_free(data);
 				}
-				outbuf = (UINT8 *)malloc(buffersize);
-				memcpy(outbuf, data, buffersize);
-				size = buffersize;
 				g_object_unref(image);
 				break;
 			}
 			case CF_DIB:
 			case CF_DIBV5:
 			{
-				gchar *data;
+				gchar *data = NULL;
 				gsize buffersize;
 				GdkPixbuf *bmp_image = image;
 				GdkPixbuf *rgb_image = NULL;
@@ -1509,18 +1533,19 @@ void remmina_rdp_cliprdr_get_clipboard_data(RemminaProtocolWidget *gp, RemminaPl
 						bmp_image = rgb_image;
 					}
 				}
-				if (gdk_pixbuf_save_to_buffer(bmp_image, &data, &buffersize, "bmp", NULL, NULL) == FALSE) {
-					g_clear_object(&rgb_image);
-					g_object_unref(image);
-					break;
+				if (gdk_pixbuf_save_to_buffer(bmp_image, &data, &buffersize, "bmp", NULL, NULL)) {
+					if (buffersize > 14) {
+						size = buffersize - 14;
+						outbuf = (UINT8 *)malloc(size);
+						if (outbuf) {
+							memcpy(outbuf, data + 14, size);
+						} else {
+							size = 0;
+						}
+					}
+					g_free(data);
 				}
 				g_clear_object(&rgb_image);
-				if (buffersize > 14) {
-					size = buffersize - 14;
-					outbuf = (UINT8 *)malloc(size);
-					memcpy(outbuf, data + 14, size);
-				}
-				g_free(data);
 				g_object_unref(image);
 				break;
 			}
