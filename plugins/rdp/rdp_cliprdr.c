@@ -771,50 +771,83 @@ static UINT remmina_rdp_cliprdr_server_format_data_response(CliprdrClientContext
 		case CF_DIB:
 		{
 			wStream *s;
-			UINT32 offset;
-			GError *perr;
-			BITMAPINFOHEADER *pbi;
-			BITMAPV5HEADER *pbi5;
+			guint64 offset;
+			GError *perr = NULL;
+			BITMAPINFOHEADER bi;
 
-			pbi = (BITMAPINFOHEADER *)data;
+			if (data == NULL || size < sizeof(BITMAPINFOHEADER) || size > UINT32_MAX - 14) {
+				g_warning("[RDP] rdp_cliprdr: invalid DIB clipboard payload size (%zu)", size);
+				break;
+			}
+
+			memcpy(&bi, data, sizeof(bi));
+			if (bi.biSize < sizeof(BITMAPINFOHEADER) || bi.biSize > size) {
+				g_warning("[RDP] rdp_cliprdr: invalid DIB biSize (%u) for payload size (%zu)", bi.biSize, size);
+				break;
+			}
 
 			// offset calculation inspired by http://downloads.poolelan.com/MSDN/MSDNLibrary6/Disk1/Samples/VC/OS/WindowsXP/GetImage/BitmapUtil.cpp
-			offset = 14 + pbi->biSize;
-			if (pbi->biClrUsed != 0)
-				offset += sizeof(RGBQUAD) * pbi->biClrUsed;
-			else if (pbi->biBitCount <= 8)
-				offset += sizeof(RGBQUAD) * (1 << pbi->biBitCount);
-			if (pbi->biSize == sizeof(BITMAPINFOHEADER)) {
-				if (pbi->biCompression == 3)         // BI_BITFIELDS is 3
-					offset += 12;
-			} else if (pbi->biSize >= sizeof(BITMAPV5HEADER)) {
-				pbi5 = (BITMAPV5HEADER *)pbi;
-				if (pbi5->bV5ProfileData <= offset)
-					offset += pbi5->bV5ProfileSize;
+			offset = 14 + (guint64)bi.biSize;
+			if (bi.biClrUsed != 0) {
+				offset += (guint64)sizeof(RGBQUAD) * (guint64)bi.biClrUsed;
+			} else if (bi.biBitCount > 0 && bi.biBitCount <= 8) {
+				offset += (guint64)sizeof(RGBQUAD) * (1ULL << bi.biBitCount);
 			}
+
+			if (bi.biSize == sizeof(BITMAPINFOHEADER)) {
+				if (bi.biCompression == 3) { // BI_BITFIELDS is 3
+					offset += 12;
+				}
+			} else if (bi.biSize >= sizeof(BITMAPV5HEADER)) {
+				BITMAPV5HEADER bi5;
+				if (size < sizeof(BITMAPV5HEADER)) {
+					g_warning("[RDP] rdp_cliprdr: truncated BITMAPV5HEADER (%zu bytes)", size);
+					break;
+				}
+				memcpy(&bi5, data, sizeof(bi5));
+				if ((guint64)bi5.bV5ProfileData <= offset) {
+					offset += (guint64)bi5.bV5ProfileSize;
+				}
+			}
+
+			if (offset > 14 + (guint64)size) {
+				g_warning("[RDP] rdp_cliprdr: computed DIB offset (%" G_GUINT64_FORMAT ") exceeds payload size (%zu)", offset, size);
+				break;
+			}
+
 			s = Stream_New(NULL, 14 + size);
+			if (s == NULL) {
+				g_warning("[RDP] rdp_cliprdr: failed to allocate BMP stream (%zu bytes)", 14 + size);
+				break;
+			}
 			Stream_Write_UINT8(s, 'B');
 			Stream_Write_UINT8(s, 'M');
-			Stream_Write_UINT32(s, 14 + size);
+			Stream_Write_UINT32(s, (UINT32)(14 + size));
 			Stream_Write_UINT32(s, 0);
-			Stream_Write_UINT32(s, offset);
+			Stream_Write_UINT32(s, (UINT32)offset);
 			Stream_Write(s, data, size);
 
 			data = Stream_Buffer(s);
 			size = Stream_Length(s);
 
 			GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
-			perr = NULL;
 			if (!gdk_pixbuf_loader_write(loader, data, size, &perr)) {
+				g_warning("[RDP] rdp_cliprdr: gdk_pixbuf_loader_write() returned error %s",
+					  perr ? perr->message : "unknown");
+				g_clear_error(&perr);
+				gdk_pixbuf_loader_close(loader, NULL);
 				Stream_Free(s, TRUE);
-				g_warning("[RDP] rdp_cliprdr: gdk_pixbuf_loader_write() returned error %s\n", perr->message);
 			} else {
 				if (!gdk_pixbuf_loader_close(loader, &perr)) {
-					g_warning("[RDP] rdp_cliprdr: gdk_pixbuf_loader_close() returned error %s\n", perr->message);
-					perr = NULL;
+					g_warning("[RDP] rdp_cliprdr: gdk_pixbuf_loader_close() returned error %s",
+						  perr ? perr->message : "unknown");
+					g_clear_error(&perr);
 				}
 				Stream_Free(s, TRUE);
-				output = g_object_ref(gdk_pixbuf_loader_get_pixbuf(loader));
+				GdkPixbuf *pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+				if (pixbuf != NULL) {
+					output = g_object_ref(pixbuf);
+				}
 			}
 			g_object_unref(loader);
 			break;
@@ -1302,10 +1335,10 @@ CLIPRDR_FORMAT_LIST *remmina_rdp_cliprdr_get_client_format_list(RemminaProtocolW
 				formats[srvcount].formatId = formatId;
 				/* Registered formats are identified by name, not by id */
 				if (formatId == CB_FORMAT_PNG) {
-					formats[srvcount].formatName = "image/png";
+					formats[srvcount].formatName = "PNG";
 					has_image = TRUE;
 				} else if (formatId == CB_FORMAT_JPEG) {
-					formats[srvcount].formatName = "image/jpeg";
+					formats[srvcount].formatName = "JFIF";
 					has_image = TRUE;
 				} else {
 					formats[srvcount].formatName = NULL;
@@ -1486,7 +1519,21 @@ void remmina_rdp_cliprdr_get_clipboard_data(RemminaProtocolWidget *gp, RemminaPl
 			{
 				gchar *data = NULL;
 				gsize buffersize;
-				if (gdk_pixbuf_save_to_buffer(image, &data, &buffersize, "bmp", NULL, NULL)) {
+				GdkPixbuf *bmp_image = image;
+				GdkPixbuf *rgb_image = NULL;
+				/* CF_DIB (0x0008) expects a 24-bit BITMAPINFOHEADER; gdk-pixbuf2 with glycin
+				 * writes a 32-bit BITMAPV4HEADER (BI_BITFIELDS) when an alpha channel is present. */
+				if (ui->clipboard.format == CF_DIB && gdk_pixbuf_get_has_alpha(image)) {
+					int w = gdk_pixbuf_get_width(image);
+					int h = gdk_pixbuf_get_height(image);
+					rgb_image = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, w, h);
+					if (rgb_image) {
+						gdk_pixbuf_fill(rgb_image, 0xffffffff);
+						gdk_pixbuf_composite(image, rgb_image, 0, 0, w, h, 0, 0, 1.0, 1.0, GDK_INTERP_NEAREST, 255);
+						bmp_image = rgb_image;
+					}
+				}
+				if (gdk_pixbuf_save_to_buffer(bmp_image, &data, &buffersize, "bmp", NULL, NULL)) {
 					if (buffersize > 14) {
 						size = buffersize - 14;
 						outbuf = (UINT8 *)malloc(size);
@@ -1498,6 +1545,7 @@ void remmina_rdp_cliprdr_get_clipboard_data(RemminaProtocolWidget *gp, RemminaPl
 					}
 					g_free(data);
 				}
+				g_clear_object(&rgb_image);
 				g_object_unref(image);
 				break;
 			}
