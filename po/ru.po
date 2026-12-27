@@ -22,13 +22,18 @@
 # AHOHNMYC <lqwh2h2cwa@protonmail.com>, 2022.
 # Dmitriy Kulikov <kulikov@dima.perm.ru>, 2023.
 # korn3r <korn3r@gmail.com>, 2025.
+# Сергей <ser82@users.noreply.hosted.weblate.org>, 2026.
+# Алексей Корн <korn3r@users.noreply.hosted.weblate.org>, 2026.
+# Elena Mishina <elenam@users.noreply.hosted.weblate.org>, 2026.
+# Солтыс Сергей <treefeedxavier@users.noreply.hosted.weblate.org>, 2026.
 msgid ""
 msgstr ""
 "Project-Id-Version: remmina\n"
 "Report-Msgid-Bugs-To: l10n@lists.remmina.org\n"
 "POT-Creation-Date: 2025-12-10 23:08+0900\n"
-"PO-Revision-Date: 2026-07-08 11:01+0000\n"
-"Last-Translator: Сергей <asvmail.as@gmail.com>\n"
+"PO-Revision-Date: 2026-12-27 21:52+0000\n"
+"Last-Translator: Солтыс Сергей "
+"<treefeedxavier@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Russian <https://hosted.weblate.org/projects/remmina/remmina/"
 "ru/>\n"
 "Language: ru\n"
@@ -37,7 +42,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && "
 "n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
-"X-Generator: Weblate 2026.7.1.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 "X-Launchpad-Export-Date: 2014-04-10 15:03+0000\n"
 "X-Poedit-Flags-xgettext: --add-comments\n"
 
@@ -632,7 +637,7 @@ msgstr "Ключевой файл SSH не установлен."
 
 #: src/remmina_ssh.c:890
 msgid "No username found. Asking user to enter it."
-msgstr "Имя пользователя не найдено. Запрос пользователя на его ввод."
+msgstr "Имя пользователя не найдено. Запрос пользователю на его ввод."
 
 #. TRANSLATORS: The placeholder %s is an error message
 #: src/remmina_ssh.c:901
@@ -880,11 +885,11 @@ msgstr "Выберите файл для выгрузки"
 #: src/remmina_ftp_client.c:608 src/remmina_ftp_client.c:676
 #: src/remmina_ftp_client.c:793
 msgid "Upload"
-msgstr "Закачать"
+msgstr "Выгрузить"
 
 #: src/remmina_ftp_client.c:613
 msgid "Upload folder"
-msgstr "Закачать папку"
+msgstr "Выгрузить папку"
 
 #: src/remmina_ftp_client.c:669 src/remmina_ftp_client.c:786
 msgid "Download"
@@ -1273,7 +1278,7 @@ msgstr "Выбрать профиль соединения."
 
 #: src/remmina_main.c:1448
 msgid "Remmina couldn't export."
-msgstr "Приложению Remmina не удалось выполнить экспорт."
+msgstr "Remmina не удалось выполнить экспорт."
 
 #: src/remmina_main.c:1457 src/remmina_file_editor.c:2153
 msgid "_Save"
@@ -1836,6 +1841,7 @@ msgstr ""
 "Для быстрого подключения с помощью URI вместе с зашифрованным паролем:\n"
 "\n"
 "\tremmina -c rdp://имя:шифрпароль@сервер\n"
+"\n"
 "\tremmina -c vnc://имя:шифрпароль@сервер\n"
 "\tremmina -c vnc://сервер?VncUsername=имя\\&VncPassword=шифрпароль\n"
 "\n"
@@ -1846,8 +1852,9 @@ msgstr ""
 "Чтобы обновить имя пользователя и пароль, а также установить другой режим "
 "разрешения профиля соединения Remmina, используйте:\n"
 "\n"
-"\techo \"имя\\naпароль\" | remmina --update-profile /ПУТЬ/ДО/ФАЙЛА.remmina --"
-"set-option имя --set-option resolution_mode=2 --set-option пароль\n"
+"\techo \"имя\\n"
+"aпароль\" | remmina --update-profile /ПУТЬ/ДО/ФАЙЛА.remmina --set-option "
+"имя --set-option resolution_mode=2 --set-option пароль\n"
 
 #. TRANSLATORS: The placeholder %s is a directory path
 #: src/remmina_sftp_client.c:176
@@ -1933,7 +1940,8 @@ msgstr "Следующий файл уже существует в папке н
 #, c-format
 msgid ""
 "Are you sure you want to close %i active connections in the current window?"
-msgstr "Вы уверены, что хотите закрыть %i активных подключений в текущем окне?"
+msgstr ""
+"Вы уверены, что хотите закрыть активные подключения в текущем окне: %i шт?"
 
 # You need set up plural forms for 1, 2 and 5 here.
 #: src/rcw.c:702
@@ -2040,7 +2048,7 @@ msgstr "Переключение режима масштабирования"
 
 #: src/rcw.c:2586
 msgid "View only mode"
-msgstr "Режим только просмотра"
+msgstr "Режим только просмотр"
 
 #: src/rcw.c:2627 data/ui/remmina_preferences.glade:1271
 msgid "Switch tab pages"
@@ -3716,7 +3724,7 @@ msgstr "Кэш Glyph"
 
 #: plugins/rdp/rdp_plugin.c:3328
 msgid "Enable multitransport protocol (UDP)"
-msgstr "Включить муьтитранспортный протокол (UDP)"
+msgstr "Включить мультитранспортный протокол (UDP)"
 
 #: plugins/rdp/rdp_plugin.c:3328
 msgid "Using the UDP protocol may improve performance"
@@ -4350,8 +4358,8 @@ msgstr ""
 "\n"
 "<span>\n"
 "<a href=\"https://gitlab.com/Remmina/Remmina/-/tags/\" title=\"Remmina "
-"release notes\"><i>Посетите веб-сайт, чтобы почитать информацию о релизах.</"
-"i></a>.\n"
+"release notes\"><i>Посетите веб-сайт, чтобы почитать информацию о релизах</i>"
+"</a>.\n"
 "</span>"
 
 #: data/ui/remmina_about.glade:32 data/ui/remmina_main.glade:429
@@ -4466,7 +4474,7 @@ msgstr "Выбрать папку"
 
 #: data/ui/remmina_preferences.glade:248
 msgid "Set up"
-msgstr "Установить"
+msgstr "Настроить"
 
 #: data/ui/remmina_preferences.glade:270
 msgid "Screenshot filenames"
@@ -5012,7 +5020,7 @@ msgstr "Удалить цветовую схему"
 
 #: data/ui/remmina_preferences.glade:2396
 msgid "Remove"
-msgstr "Удалить"
+msgstr "Убрать"
 
 #: data/ui/remmina_preferences.glade:2411
 msgid "Bright colours"
