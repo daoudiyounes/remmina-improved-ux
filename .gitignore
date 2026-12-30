@@ -23,3 +23,7 @@ generated
 CMakeSettings.json
 .vs
 .vscode
+
+# Release packaging output
+dist/
+.release-build/

@@ -1,0 +1,128 @@
+name: Release
+
+# Builds .deb packages for several Ubuntu releases and publishes them, the
+# source tarball and SHA256SUMS as a GitHub Release.
+#
+# Cut a release with:
+#   git tag v1.4.44-improved-ux
+#   git push github v1.4.44-improved-ux
+# (upstream already has a v1.4.44 tag, so use a fork-specific tag name)
+# or run the workflow manually with an existing tag.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (e.g. v1.4.44-improved-ux)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  build-deb:
+    name: .deb ${{ matrix.arch }} / Ubuntu ${{ matrix.distro }}
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:${{ matrix.distro }}
+    # EOL series, older FreeRDP, and arm64 runners are best effort.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # amd64: Ubuntu 20.04 (EOL) through 26.10
+          - { distro: "20.04", arch: amd64, runner: ubuntu-24.04, experimental: true }
+          - { distro: "22.04", arch: amd64, runner: ubuntu-24.04, experimental: false }
+          - { distro: "24.04", arch: amd64, runner: ubuntu-24.04, experimental: false }
+          - { distro: "26.04", arch: amd64, runner: ubuntu-24.04, experimental: true }
+          - { distro: "26.10", arch: amd64, runner: ubuntu-24.04, experimental: true }
+          # arm64: GitHub's arm64 runners are available for public repositories.
+          - { distro: "22.04", arch: arm64, runner: ubuntu-24.04-arm, experimental: true }
+          - { distro: "24.04", arch: arm64, runner: ubuntu-24.04-arm, experimental: true }
+          - { distro: "26.04", arch: arm64, runner: ubuntu-24.04-arm, experimental: true }
+    steps:
+      # 20.04 is past its support window; its packages live on old-releases.
+      - name: Point EOL releases at old-releases.ubuntu.com
+        if: matrix.distro == '20.04'
+        run: |
+          sed -i 's|archive.ubuntu.com|old-releases.ubuntu.com|g; s|security.ubuntu.com|old-releases.ubuntu.com|g' /etc/apt/sources.list
+
+      # actions/checkout needs git, which the Ubuntu container images lack.
+      - name: Install git for checkout
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git ca-certificates
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          apt-get install -y -qq \
+            build-essential cmake pkg-config gettext python3-dev \
+            libglib2.0-dev libgtk-3-dev libsodium-dev libpcre2-dev libssl-dev \
+            libgcrypt20-dev libgnutls28-dev libsecret-1-dev libjson-glib-dev \
+            libcurl4-openssl-dev libusb-1.0-0-dev libssh-dev \
+            libvncserver-dev libvte-2.91-dev libspice-client-gtk-3.0-dev \
+            libspice-protocol-dev libcups2-dev libpulse-dev libavcodec-dev \
+            libavutil-dev libavahi-ui-gtk3-dev \
+            libx11-dev libxext-dev libxi-dev libxcursor-dev libxdamage-dev \
+            libxinerama-dev libxrandr-dev libxkbfile-dev libxtst-dev libxv-dev
+          # FreeRDP 2 on older releases, FreeRDP 3 on 26.04+.
+          apt-get install -y -qq freerdp2-dev || apt-get install -y -qq freerdp3-dev
+          # Ubuntu ships either the Ayatana or the classic appindicator fork.
+          apt-get install -y -qq libayatana-appindicator3-dev ||
+            apt-get install -y -qq libappindicator3-dev
+
+      - name: Build .deb
+        run: bash packaging/build-deb.sh --output dist
+
+      - name: Show package metadata
+        run: dpkg-deb -I dist/*.deb | sed -n '/Package:/,/Description:/p'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-ubuntu-${{ matrix.distro }}-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build-deb
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Add source tarball and checksums
+        run: |
+          git fetch --tags --force
+          git archive --format=tar.gz \
+            --prefix="remmina-${TAG}/" \
+            -o "dist/remmina-${TAG}-src.tar.gz" "$TAG"
+          ( cd dist && sha256sum ./* > SHA256SUMS && cat SHA256SUMS )
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "$TAG" \
+              --generate-notes \
+              --notes "Ubuntu packages (amd64 and arm64, one per Ubuntu series) built from this tag. Install with: sudo apt install ./remmina-usb*_amd64.deb (or _arm64.deb). Packages are best effort for EOL series and arm64, and fail independently without blocking the release."
+          fi

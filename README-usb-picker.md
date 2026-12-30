@@ -109,6 +109,8 @@ cp build/plugins/*/*.so ~/.config/remmina/plugins/
 
 I build with FreeRDP 2 and without the www plugin (WebKit headers are heavy and I didn't touch that plugin). Use `-DWITH_FREERDP3=ON` if your distro ships FreeRDP 3, and `-DWITH_LIBUSB=OFF` if you don't want the picker.
 
+If you'd rather not build anything, there are prebuilt Ubuntu `.deb` packages on the GitHub **Releases** page: the release workflow builds one per Ubuntu series (amd64 and arm64) from each `v*` tag, along with a source tarball and `SHA256SUMS`. Install with `sudo apt install ./remmina-usbpicker_*.deb`.
+
 ## What I tested, and what I didn't
 
 Tested in a VM on Ubuntu 24.04 with FreeRDP 2.11.5 and libusb 1.0.27:
