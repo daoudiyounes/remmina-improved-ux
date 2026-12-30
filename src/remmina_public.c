@@ -589,6 +589,131 @@ GtkBuilder* remmina_public_gtk_builder_new_from_file(gchar *filename)
 	return builder;
 }
 
+static gboolean remmina_public_a11y_focusable(GtkWidget *widget)
+{
+	return GTK_IS_ENTRY(widget) || GTK_IS_COMBO_BOX(widget) || GTK_IS_SPIN_BUTTON(widget) ||
+	       GTK_IS_SWITCH(widget) || GTK_IS_CHECK_BUTTON(widget) || GTK_IS_RADIO_BUTTON(widget) ||
+	       GTK_IS_FILE_CHOOSER_BUTTON(widget) || GTK_IS_FONT_BUTTON(widget) ||
+	       GTK_IS_COLOR_BUTTON(widget) || GTK_IS_TEXT_VIEW(widget);
+}
+
+static gchar *remmina_public_a11y_with_mnemonic(const gchar *text)
+{
+	if (!text || text[0] == '\0' || strchr(text, '_') || strchr(text, '<') || strchr(text, '&'))
+		return NULL;
+	for (const gchar *p = text; *p != '\0'; p++) {
+		if (g_ascii_isalpha(*p)) {
+			gsize offset = (gsize)(p - text);
+			gchar *result = g_strdup_printf("%.*s_%s", (gint)offset, text, p);
+			return result;
+		}
+	}
+	return NULL;
+}
+
+static void remmina_public_a11y_set_name(GtkWidget *widget, const gchar *name)
+{
+	if (!name || name[0] == '\0')
+		return;
+	AtkObject *acc = gtk_widget_get_accessible(widget);
+	if (!acc)
+		return;
+	gchar *current = NULL;
+	g_object_get(acc, "accessible-name", &current, NULL);
+	if (!current || current[0] == '\0')
+		g_object_set(acc, "accessible-name", name, NULL);
+	g_free(current);
+}
+
+static void remmina_public_a11y_widget(GtkWidget *widget, gboolean set_name);
+
+static void remmina_public_a11y_container(GtkWidget *widget)
+{
+	if (!GTK_IS_CONTAINER(widget))
+		return;
+	GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+	GtkWidget *pending_label = NULL;
+	for (GList *l = children; l != NULL; l = l->next) {
+		GtkWidget *child = GTK_WIDGET(l->data);
+		if (GTK_IS_LABEL(child)) {
+			if (gtk_label_get_mnemonic_widget(GTK_LABEL(child))) {
+				/* Already bound to a widget: do not let a stale label
+				 * attach to the next focusable. */
+				pending_label = NULL;
+			} else {
+				pending_label = child;
+			}
+		} else if (pending_label && remmina_public_a11y_focusable(child)) {
+			gtk_label_set_mnemonic_widget(GTK_LABEL(pending_label), child);
+			const gchar *label_text = gtk_label_get_text(GTK_LABEL(pending_label));
+			if (label_text && label_text[0] != '\0') {
+				/* Read the plain label before any mnemonic underscore is added. */
+				remmina_public_a11y_set_name(child, label_text);
+				if (!gtk_label_get_use_markup(GTK_LABEL(pending_label)) &&
+				    !gtk_label_get_use_underline(GTK_LABEL(pending_label))) {
+					gchar *mnemonic = remmina_public_a11y_with_mnemonic(label_text);
+					if (mnemonic) {
+						gtk_label_set_text(GTK_LABEL(pending_label), mnemonic);
+						gtk_label_set_use_underline(GTK_LABEL(pending_label), TRUE);
+						g_free(mnemonic);
+					}
+				}
+			}
+			pending_label = NULL;
+		} else {
+			pending_label = NULL;
+		}
+		remmina_public_a11y_widget(child, TRUE);
+	}
+	g_list_free(children);
+}
+
+static void remmina_public_a11y_widget(GtkWidget *widget, gboolean set_name)
+{
+	if (GTK_IS_BUTTON(widget)) {
+		const gchar *label = gtk_button_get_label(GTK_BUTTON(widget));
+		if (label) {
+			if (set_name)
+				remmina_public_a11y_set_name(widget, label);
+			if (!gtk_button_get_use_underline(GTK_BUTTON(widget))) {
+				gchar *mnemonic = remmina_public_a11y_with_mnemonic(label);
+				if (mnemonic) {
+					gtk_button_set_label(GTK_BUTTON(widget), mnemonic);
+					gtk_button_set_use_underline(GTK_BUTTON(widget), TRUE);
+					g_free(mnemonic);
+				}
+			}
+		} else {
+			GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+			if (GTK_IS_LABEL(child)) {
+				const gchar *text = gtk_label_get_text(GTK_LABEL(child));
+				if (set_name)
+					remmina_public_a11y_set_name(widget, text);
+				if (!gtk_label_get_use_markup(GTK_LABEL(child)) &&
+				    !gtk_label_get_use_underline(GTK_LABEL(child))) {
+					gchar *mnemonic = remmina_public_a11y_with_mnemonic(text);
+					if (mnemonic) {
+						gtk_label_set_text(GTK_LABEL(child), mnemonic);
+						gtk_label_set_use_underline(GTK_LABEL(child), TRUE);
+						g_free(mnemonic);
+					}
+				}
+			}
+		}
+	}
+	remmina_public_a11y_container(widget);
+}
+
+static void remmina_public_a11y_builder(GtkBuilder *builder)
+{
+	GSList *objects = gtk_builder_get_objects(builder);
+	for (GSList *l = objects; l != NULL; l = l->next) {
+		if (GTK_IS_WIDGET(l->data) && gtk_widget_get_parent(GTK_WIDGET(l->data)) == NULL)
+			remmina_public_a11y_widget(GTK_WIDGET(l->data), TRUE);
+	}
+	g_slist_free(objects);
+}
+
 /* Load a GtkBuilder object from a resource */
 GtkBuilder* remmina_public_gtk_builder_new_from_resource(gchar *resource)
 {
@@ -599,6 +724,8 @@ GtkBuilder* remmina_public_gtk_builder_new_from_resource(gchar *resource)
 	if (err != NULL) {
 		g_print("Error adding build from resource. Error: %s", err->message);
 		g_error_free(err);
+	} else {
+		remmina_public_a11y_builder(builder);
 	}
 	return builder;
 }

@@ -37,6 +37,7 @@
 #include <glib/gi18n.h>
 #include "config.h"
 #include "remmina_public.h"
+#include "remmina_log.h"
 #include "remmina_widget_pool.h"
 #include "remmina_main.h"
 #include "remmina_message_panel.h"
@@ -146,10 +147,18 @@ void remmina_message_panel_setup_progress(RemminaMessagePanel *mp, const gchar *
 	/* A spinner */
 	w = gtk_spinner_new();
 	gtk_box_pack_start(hbox, w, FALSE, FALSE, 0);
+	if (message) {
+		AtkObject *spinner_acc = gtk_widget_get_accessible(w);
+		if (spinner_acc)
+			atk_object_set_name(spinner_acc, message);
+	}
 	gtk_spinner_start(GTK_SPINNER(w));
 
 	/* A message */
 	w = gtk_label_new(message);
+	gtk_label_set_line_wrap(GTK_LABEL(w), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(w), 60);
+	gtk_label_set_xalign(GTK_LABEL(w), 0.0);
 	gtk_box_pack_start(hbox, w, TRUE, TRUE, 0);
 
 	priv->response_callback = response_callback;
@@ -158,7 +167,8 @@ void remmina_message_panel_setup_progress(RemminaMessagePanel *mp, const gchar *
 	/* A button to cancel the action. The cancel button is available
 	 * only when a response_callback function is defined. */
 	if (response_callback) {
-		w = gtk_button_new_with_label(_("Cancel"));
+		w = gtk_button_new_with_label(_("_Cancel"));
+		gtk_button_set_use_underline(GTK_BUTTON(w), TRUE);
 		gtk_box_pack_end(hbox, w, FALSE, FALSE, 0);
 		g_object_set_data(G_OBJECT(w), btn_response_key, (void *)GTK_RESPONSE_CANCEL);
 		g_signal_connect(G_OBJECT(w), "clicked", G_CALLBACK(remmina_message_panel_button_clicked_callback), mp);
@@ -168,6 +178,36 @@ void remmina_message_panel_setup_progress(RemminaMessagePanel *mp, const gchar *
 
 	gtk_widget_show_all(GTK_WIDGET(mp));
 
+}
+
+static void remmina_message_panel_copy_error_cb(GtkButton *button, gpointer user_data)
+{
+	(void)user_data;
+	const gchar *message = g_object_get_data(G_OBJECT(button), "copy_error_message");
+	GtkClipboard *clipboard = gtk_clipboard_get_for_display(gdk_display_get_default(), GDK_SELECTION_CLIPBOARD);
+	gtk_clipboard_set_text(clipboard, message ? message : "", -1);
+}
+
+static void remmina_message_panel_open_log_cb(GtkButton *button, gpointer user_data)
+{
+	(void)button;
+	(void)user_data;
+	remmina_log_start();
+}
+
+/* Associate a visible label with a form control for screen readers and
+ * keyboard navigation. */
+static void remmina_message_panel_label_widget(GtkWidget *label, GtkWidget *target)
+{
+	if (!label || !target || !GTK_IS_LABEL(label))
+		return;
+	gtk_label_set_mnemonic_widget(GTK_LABEL(label), target);
+	const gchar *text = gtk_label_get_text(GTK_LABEL(label));
+	if (text && text[0] != '\0') {
+		AtkObject *acc = gtk_widget_get_accessible(target);
+		if (acc)
+			atk_object_set_name(acc, text);
+	}
 }
 
 void remmina_message_panel_setup_message(RemminaMessagePanel *mp, const gchar *message, RemminaMessagePanelCallback response_callback, gpointer response_callback_data)
@@ -181,6 +221,9 @@ void remmina_message_panel_setup_message(RemminaMessagePanel *mp, const gchar *m
 	TRACE_CALL(__func__);
 	GtkBox *hbox;
 	GtkWidget *w;
+	GtkWidget *close_button;
+	GtkWidget *log_button;
+	GtkWidget *copy_button;
 	RemminaMessagePanelPrivate *priv = remmina_message_panel_get_instance_private(mp);
 
 	if ( !remmina_masterthread_exec_is_main_thread() ) {
@@ -191,17 +234,40 @@ void remmina_message_panel_setup_message(RemminaMessagePanel *mp, const gchar *m
 
 	/* A message */
 	w = gtk_label_new(message);
+	gtk_label_set_line_wrap(GTK_LABEL(w), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(w), 60);
+	gtk_label_set_xalign(GTK_LABEL(w), 0.0);
+	gtk_label_set_selectable(GTK_LABEL(w), TRUE);
 	gtk_box_pack_start(hbox, w, TRUE, TRUE, 0);
 
-	/* A button to confirm reading */
-	w = gtk_button_new_with_label(_("Close"));
-	gtk_box_pack_end(hbox, w, FALSE, FALSE, 0);
+	/* A button to confirm reading: rightmost is the primary action. */
+	close_button = gtk_button_new_with_label(_("_Close"));
+	gtk_button_set_use_underline(GTK_BUTTON(close_button), TRUE);
+	gtk_box_pack_end(hbox, close_button, FALSE, FALSE, 0);
+
+	/* Standard message actions */
+	log_button = gtk_button_new_with_label(_("_Open log"));
+	gtk_button_set_use_underline(GTK_BUTTON(log_button), TRUE);
+	gtk_widget_set_tooltip_text(log_button,
+				    _("Open the Remmina debugging window to inspect log messages."));
+	g_signal_connect(log_button, "clicked", G_CALLBACK(remmina_message_panel_open_log_cb), NULL);
+	gtk_box_pack_end(hbox, log_button, FALSE, FALSE, 0);
+
+	copy_button = gtk_button_new_with_label(_("_Copy message"));
+	gtk_button_set_use_underline(GTK_BUTTON(copy_button), TRUE);
+	gtk_widget_set_tooltip_text(copy_button, _("Copy the full message to the clipboard."));
+	/* Own a copy of the message: callers may free the original after setup. */
+	g_object_set_data_full(G_OBJECT(copy_button), "copy_error_message",
+			       g_strdup(message ? message : ""), g_free);
+	g_signal_connect(copy_button, "clicked", G_CALLBACK(remmina_message_panel_copy_error_cb),
+			 NULL);
+	gtk_box_pack_end(hbox, copy_button, FALSE, FALSE, 0);
 
 	priv->response_callback = response_callback;
 	priv->response_callback_data = response_callback_data;
 
-	g_object_set_data(G_OBJECT(w), btn_response_key, (void *)GTK_RESPONSE_OK);
-	g_signal_connect(G_OBJECT(w), "clicked", G_CALLBACK(remmina_message_panel_button_clicked_callback), mp);
+	g_object_set_data(G_OBJECT(close_button), btn_response_key, (void *)GTK_RESPONSE_OK);
+	g_signal_connect(G_OBJECT(close_button), "clicked", G_CALLBACK(remmina_message_panel_button_clicked_callback), mp);
 
 	gtk_box_pack_start(GTK_BOX(mp), GTK_WIDGET(hbox), TRUE, TRUE, 0);
 
@@ -241,6 +307,9 @@ void remmina_message_panel_setup_question(RemminaMessagePanel *mp, const gchar *
 	/* A message, in HTML format */
 	w = gtk_label_new(NULL);
 	gtk_label_set_markup(GTK_LABEL(w), message);
+	gtk_label_set_line_wrap(GTK_LABEL(w), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(w), 60);
+	gtk_label_set_xalign(GTK_LABEL(w), 0.0);
 
 	gtk_widget_set_halign(GTK_WIDGET(w), GTK_ALIGN_START);
 	gtk_widget_set_valign(GTK_WIDGET(w), GTK_ALIGN_FILL);
@@ -258,7 +327,8 @@ void remmina_message_panel_setup_question(RemminaMessagePanel *mp, const gchar *
 		bbox = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
 		gtk_button_box_set_layout(GTK_BUTTON_BOX(bbox), GTK_BUTTONBOX_START);
 		gtk_grid_attach(GTK_GRID(grid), bbox, 0, 2, 1, 1);
-		w = gtk_button_new_with_label(_("Yes"));
+		w = gtk_button_new_with_label(_("_Yes"));
+		gtk_button_set_use_underline(GTK_BUTTON(w), TRUE);
 		gtk_widget_set_valign(GTK_WIDGET(w), GTK_ALIGN_CENTER);
 		g_object_set_data(G_OBJECT(w), btn_response_key, (void *)GTK_RESPONSE_YES);
 	}
@@ -267,7 +337,8 @@ void remmina_message_panel_setup_question(RemminaMessagePanel *mp, const gchar *
 		bbox = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
 		gtk_button_box_set_layout(GTK_BUTTON_BOX(bbox), GTK_BUTTONBOX_START);
 		gtk_grid_attach(GTK_GRID(grid), bbox, 0, 1, 1, 1);
-		w = gtk_button_new_with_label(_("Yes"));
+		w = gtk_button_new_with_label(_("_Yes"));
+		gtk_button_set_use_underline(GTK_BUTTON(w), TRUE);
 		gtk_widget_set_valign(GTK_WIDGET(w), GTK_ALIGN_CENTER);
 		g_object_set_data(G_OBJECT(w), btn_response_key, (void *)GTK_RESPONSE_YES);
 	}
@@ -275,7 +346,8 @@ void remmina_message_panel_setup_question(RemminaMessagePanel *mp, const gchar *
 	g_signal_connect(G_OBJECT(w), "clicked", G_CALLBACK(remmina_message_panel_button_clicked_callback), mp);
 	gtk_container_add(GTK_CONTAINER(bbox), w);
 
-	w = gtk_button_new_with_label(_("No"));
+	w = gtk_button_new_with_label(_("_No"));
+	gtk_button_set_use_underline(GTK_BUTTON(w), TRUE);
 	gtk_widget_set_valign(GTK_WIDGET(w), GTK_ALIGN_CENTER);
 	g_object_set_data(G_OBJECT(w), btn_response_key, (void *)GTK_RESPONSE_NO);
 
@@ -322,7 +394,9 @@ void remmina_message_panel_setup_prompt(RemminaMessagePanel *mp, const gchar *me
 
 	/* A message, */
 	w = gtk_label_new(message);
-
+	gtk_label_set_line_wrap(GTK_LABEL(w), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(w), 60);
+	gtk_label_set_xalign(GTK_LABEL(w), 0.0);
 
 	gtk_widget_set_halign(GTK_WIDGET(w), GTK_ALIGN_START);
 	gtk_widget_set_valign(GTK_WIDGET(w), GTK_ALIGN_FILL);
@@ -348,6 +422,7 @@ void remmina_message_panel_setup_prompt(RemminaMessagePanel *mp, const gchar *me
 	gtk_entry_set_icon_from_icon_name(GTK_ENTRY(password_entry), GTK_ENTRY_ICON_SECONDARY, "org.remmina.Remmina-password-reveal-symbolic");
 	gtk_entry_set_icon_activatable(GTK_ENTRY(password_entry), GTK_ENTRY_ICON_SECONDARY, TRUE);
 	g_signal_connect(password_entry, "icon-press", G_CALLBACK(remmina_main_toggle_password_view), NULL);
+	remmina_message_panel_label_widget(w, password_entry);
 	
 	/* Buttons, ok and cancel */
 	bbox = gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
@@ -377,8 +452,6 @@ void remmina_message_panel_setup_prompt(RemminaMessagePanel *mp, const gchar *me
 	g_signal_connect(G_OBJECT(button_cancel), "clicked", G_CALLBACK(remmina_message_panel_button_clicked_callback), mp);
 	g_object_set_data(G_OBJECT(button_ok), btn_response_key, (void *)GTK_RESPONSE_OK);
 	g_signal_connect(G_OBJECT(button_ok), "clicked", G_CALLBACK(remmina_message_panel_button_clicked_callback), mp);
-
-	gtk_box_pack_start(GTK_BOX(mp), GTK_WIDGET(grid), TRUE, TRUE, 0);
 
 	gtk_widget_show_all(GTK_WIDGET(mp));
 
@@ -454,6 +527,7 @@ void remmina_message_panel_setup_auth(RemminaMessagePanel *mp, RemminaMessagePan
 		if (flags & REMMINA_MESSAGE_PANEL_FLAG_USERNAME_READONLY) {
 			g_object_set(username_entry, "editable", FALSE, NULL);
 		}
+		remmina_message_panel_label_widget(widget, username_entry);
 
 		grid_row++;
 	} else {
@@ -484,6 +558,7 @@ void remmina_message_panel_setup_auth(RemminaMessagePanel *mp, RemminaMessagePan
 	gtk_entry_set_icon_from_icon_name(GTK_ENTRY(password_entry), GTK_ENTRY_ICON_SECONDARY, "org.remmina.Remmina-password-reveal-symbolic");
 	gtk_entry_set_icon_activatable(GTK_ENTRY(password_entry), GTK_ENTRY_ICON_SECONDARY, TRUE);
 	g_signal_connect(password_entry, "icon-press", G_CALLBACK(remmina_main_toggle_password_view), NULL);
+	remmina_message_panel_label_widget(widget, password_entry);
 
 	grid_row++;
 
@@ -508,6 +583,7 @@ void remmina_message_panel_setup_auth(RemminaMessagePanel *mp, RemminaMessagePan
 		gtk_widget_show(domain_entry);
 		gtk_grid_attach(GTK_GRID(grid), domain_entry, 1, grid_row, 2, 1);
 		gtk_entry_set_max_length(GTK_ENTRY(domain_entry), 100);
+		remmina_message_panel_label_widget(widget, domain_entry);
 		/* if (default_domain && default_domain[0] != '\0') {
 			gtk_entry_set_text(GTK_ENTRY(domain_entry), default_domain);
 		} */
@@ -538,7 +614,12 @@ void remmina_message_panel_setup_auth(RemminaMessagePanel *mp, RemminaMessagePan
 	}else  {
 		gtk_switch_set_active(GTK_SWITCH(save_password_switch), FALSE);
 		gtk_widget_set_sensitive(GTK_WIDGET(save_password_switch), FALSE);
+		gtk_widget_set_tooltip_text(widget,
+					    _("Saving the password is not available for this connection."));
+		gtk_widget_set_tooltip_text(GTK_WIDGET(save_password_switch),
+					    _("Saving the password is not available for this connection."));
 	}
+	remmina_message_panel_label_widget(widget, save_password_switch);
 	grid_row ++;
 
 	/* Buttons, ok and cancel */
@@ -633,6 +714,8 @@ void remmina_message_panel_setup_auth_x509(RemminaMessagePanel *mp, RemminaMessa
 	gtk_widget_show(widget);
 	gtk_grid_attach(GTK_GRID(grid), widget, 0, grid_row, 1, 1);
 	cacert_file = gtk_file_chooser_button_new(lbl_cacert, GTK_FILE_CHOOSER_ACTION_OPEN);
+	gtk_widget_set_tooltip_text(cacert_file,
+				    _("Certificate authority (CA) certificate used to verify the server."));
 	gtk_widget_show(cacert_file);
 	gtk_widget_set_halign(GTK_WIDGET(cacert_file), GTK_ALIGN_FILL);
 	gtk_widget_set_valign(GTK_WIDGET(cacert_file), GTK_ALIGN_FILL);
@@ -654,6 +737,8 @@ void remmina_message_panel_setup_auth_x509(RemminaMessagePanel *mp, RemminaMessa
 	gtk_widget_show(widget);
 	gtk_grid_attach(GTK_GRID(grid), widget, 0, grid_row, 1, 1);
 	cacrl_file = gtk_file_chooser_button_new(lbl_cacrl, GTK_FILE_CHOOSER_ACTION_OPEN);
+	gtk_widget_set_tooltip_text(cacrl_file,
+				    _("Certificate revocation list (CRL) issued by the certificate authority."));
 	gtk_widget_show(cacrl_file);
 	gtk_widget_set_halign(GTK_WIDGET(cacrl_file), GTK_ALIGN_FILL);
 	gtk_widget_set_valign(GTK_WIDGET(cacrl_file), GTK_ALIGN_FILL);
@@ -675,6 +760,8 @@ void remmina_message_panel_setup_auth_x509(RemminaMessagePanel *mp, RemminaMessa
 	gtk_widget_show(widget);
 	gtk_grid_attach(GTK_GRID(grid), widget, 0, grid_row, 1, 1);
 	clientcert_file = gtk_file_chooser_button_new(lbl_clicert, GTK_FILE_CHOOSER_ACTION_OPEN);
+	gtk_widget_set_tooltip_text(clientcert_file,
+				    _("Client certificate presented to the server."));
 	gtk_widget_show(clientcert_file);
 	gtk_widget_set_halign(GTK_WIDGET(clientcert_file), GTK_ALIGN_FILL);
 	gtk_widget_set_valign(GTK_WIDGET(clientcert_file), GTK_ALIGN_FILL);
@@ -696,6 +783,8 @@ void remmina_message_panel_setup_auth_x509(RemminaMessagePanel *mp, RemminaMessa
 	gtk_widget_show(widget);
 	gtk_grid_attach(GTK_GRID(grid), widget, 0, grid_row, 1, 1);
 	clientkey_file = gtk_file_chooser_button_new(lbl_clikey, GTK_FILE_CHOOSER_ACTION_OPEN);
+	gtk_widget_set_tooltip_text(clientkey_file,
+				    _("Private key file that matches the client certificate."));
 	gtk_widget_show(clientkey_file);
 	gtk_widget_set_halign(GTK_WIDGET(clientkey_file), GTK_ALIGN_FILL);
 	gtk_widget_set_valign(GTK_WIDGET(clientkey_file), GTK_ALIGN_FILL);

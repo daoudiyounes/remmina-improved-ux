@@ -22,7 +22,7 @@ RUN \
     libjpeg-dev libjson-glib-dev libpcre2-8-0 libpcre2-dev libpulse-dev \
     libsecret-1-dev libsodium-dev libsoup2.4-dev libspice-client-gtk-3.0-dev \
     libspice-protocol-dev libssh-dev libssl-dev libsystemd-dev \
-    libtelepathy-glib-dev libvncserver-dev libvte-2.91-dev libwebkit2gtk-4.0-dev \
+    libtelepathy-glib-dev libusb-1.0-0-dev libvncserver-dev libvte-2.91-dev libwebkit2gtk-4.0-dev \
     libx11-dev libxcursor-dev libxdamage-dev libxext-dev libxi-dev \
     libxinerama-dev libxkbfile-dev libxkbfile-dev libxml2 libxml2-dev \
     libxrandr-dev libxtst-dev libxv-dev python3 python3-dev wget \

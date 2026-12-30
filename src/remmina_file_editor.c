@@ -36,6 +36,7 @@
  */
 
 #include <ctype.h>
+#include <string.h>
 #include "config.h"
 #ifdef HAVE_LIBAVAHI_UI
 #include <avahi-ui/avahi-ui.h>
@@ -53,6 +54,7 @@
 #include "remmina_pref_dialog.h"
 #include "remmina_ssh.h"
 #include "remmina_string_list.h"
+#include "remmina_usb_picker.h"
 #include "remmina_unlock.h"
 #include "remmina_widget_pool.h"
 
@@ -89,10 +91,34 @@ static const gchar *server_tips2 = N_("<big>"
 				      "</big>");
 #endif
 
+typedef struct {
+	RemminaFileEditor *	gfe;
+	GtkWidget *		grid;
+	GtkWidget *		header;
+	GtkWidget *		label;
+	GtkWidget *		widget;
+	gchar *			setting_name;
+	gchar *			original_label;
+	gchar *			search_text;
+	GPtrArray *		row_widgets;
+	gboolean		modified;
+} RemminaSettingRow;
+
 struct _RemminaFileEditorPriv {
 	RemminaFile *		remmina_file;
 	RemminaProtocolPlugin * plugin;
 	const gchar *		avahi_service_type;
+
+	GtkWidget *		search_entry;
+	GtkWidget *		search_grid;
+	GtkWidget *		search_empty_label;
+	GPtrArray *		setting_rows;
+	GtkWidget *		save_as_default_check;
+	RemminaFile *		default_file;
+	gchar *			current_protocol;
+	gboolean		dirty;
+	gboolean		initialized;
+	gboolean		suppress_protocol_change;
 
 	GtkWidget *		name_entry;
 	GtkWidget *		labels_entry;
@@ -123,6 +149,7 @@ struct _RemminaFileEditorPriv {
 	GtkWidget *		behavior_postcommand_entry;
 	GtkWidget *		behavior_lock_check;
 	GtkWidget *		behavior_disconnect;
+	GtkWidget *		behavior_save_before_connect_check;
 
 	GtkWidget *		ssh_tunnel_enabled_check;
 	GtkWidget *		ssh_tunnel_loopback_check;
@@ -145,6 +172,10 @@ struct _RemminaFileEditorPriv {
 	GHashTable *		setting_widgets;
 	GtkBuilder * 	builder;
 };
+
+static gboolean remmina_file_editor_validate_settings(RemminaFileEditor *gfe,
+						      gchar *setting_name_to_validate,
+						      gconstpointer value, GError **err);
 
 static void remmina_file_editor_class_init(RemminaFileEditorClass *klass)
 {
@@ -300,6 +331,11 @@ static void remmina_file_editor_destroy(GtkWidget *widget, gpointer data)
 	TRACE_CALL(__func__);
 	if (REMMINA_FILE_EDITOR(widget)->priv->builder != NULL)
 		g_object_unref(REMMINA_FILE_EDITOR(widget)->priv->builder);
+	if (REMMINA_FILE_EDITOR(widget)->priv->setting_rows)
+		g_ptr_array_free(REMMINA_FILE_EDITOR(widget)->priv->setting_rows, TRUE);
+	if (REMMINA_FILE_EDITOR(widget)->priv->default_file)
+		remmina_file_free(REMMINA_FILE_EDITOR(widget)->priv->default_file);
+	g_free(REMMINA_FILE_EDITOR(widget)->priv->current_protocol);
 	remmina_file_free(REMMINA_FILE_EDITOR(widget)->priv->remmina_file);
 	g_hash_table_destroy(REMMINA_FILE_EDITOR(widget)->priv->setting_widgets);
 	g_free(REMMINA_FILE_EDITOR(widget)->priv);
@@ -349,7 +385,7 @@ static GtkWidget *remmina_file_editor_create_notebook_tab(RemminaFileEditor *gfe
 	gtk_box_pack_start(GTK_BOX(tablabel), widget, FALSE, FALSE, 0);
 	gtk_widget_show(widget);
 
-	widget = gtk_label_new(label);
+	widget = gtk_label_new_with_mnemonic(label);
 	gtk_box_pack_start(GTK_BOX(tablabel), widget, FALSE, FALSE, 0);
 	gtk_widget_show(widget);
 
@@ -513,6 +549,21 @@ static void remmina_file_editor_create_server(RemminaFileEditor *gfe, const Remm
 }
 
 
+static void remmina_file_editor_toggle_password_visibility(GtkEntry *entry,
+							   GtkEntryIconPosition icon_pos,
+							   GdkEvent *event,
+							   gpointer data)
+{
+	(void)icon_pos;
+	(void)event;
+	(void)data;
+	remmina_main_toggle_password_view(GTK_WIDGET(entry), NULL);
+	if (gtk_entry_get_visibility(entry))
+		gtk_entry_set_icon_tooltip_text(entry, GTK_ENTRY_ICON_SECONDARY, _("Hide password"));
+	else
+		gtk_entry_set_icon_tooltip_text(entry, GTK_ENTRY_ICON_SECONDARY, _("Show password"));
+}
+
 static GtkWidget *remmina_file_editor_create_password(RemminaFileEditor *gfe, GtkWidget *grid, gint row, gint col, const gchar *label, const gchar *value, gchar *setting_name)
 {
 	TRACE_CALL(__func__);
@@ -545,7 +596,8 @@ static GtkWidget *remmina_file_editor_create_password(RemminaFileEditor *gfe, Gt
 	if (setting_name) {
 		gtk_entry_set_icon_from_icon_name(GTK_ENTRY(widget), GTK_ENTRY_ICON_SECONDARY, "org.remmina.Remmina-password-reveal-symbolic");
 		gtk_entry_set_icon_activatable(GTK_ENTRY(widget), GTK_ENTRY_ICON_SECONDARY, TRUE);
-		g_signal_connect(widget, "icon-press", G_CALLBACK(remmina_main_toggle_password_view), NULL);
+		gtk_entry_set_icon_tooltip_text(GTK_ENTRY(widget), GTK_ENTRY_ICON_SECONDARY, _("Show password"));
+		g_signal_connect(widget, "icon-press", G_CALLBACK(remmina_file_editor_toggle_password_visibility), NULL);
 	}
 	return widget;
 }
@@ -675,7 +727,7 @@ static void remmina_file_editor_create_assistance(RemminaFileEditor *gfe, const 
 	g_signal_connect(widget, "toggled", G_CALLBACK(remmina_file_editor_assistance_enabled_check_on_toggled), gfe);
 
 
-	widget = gtk_label_new("Assistance file");
+	widget = gtk_label_new(_("Assistance file"));
 	gtk_widget_set_halign(widget, GTK_ALIGN_END);
 	gtk_widget_show(widget);
 	gtk_grid_attach(GTK_GRID(grid), widget, 0, row+1, 1, 1);
@@ -691,21 +743,12 @@ static void remmina_file_editor_create_assistance(RemminaFileEditor *gfe, const 
 	gtk_grid_attach(GTK_GRID(grid), widget, 1, row+1, 1, 1);
 	gfe->priv->assistance_file = widget;
 
-	widget = gtk_label_new("Assistance Password");
-	gtk_widget_set_halign(widget, GTK_ALIGN_END);
-	gtk_widget_show(widget);
-	gtk_grid_attach(GTK_GRID(grid), widget, 0, row+2, 1, 1);
-	gfe->priv->assistance_password_label = widget;
-
-	widget = gtk_entry_new();
-	gtk_widget_set_halign(widget, GTK_ALIGN_START);
-	gtk_widget_show(widget);
-
-	if (remmina_file_get_string(gfe->priv->remmina_file, "assistance_pass") != NULL) {
-		gtk_entry_set_text(GTK_ENTRY(widget), remmina_file_get_string(gfe->priv->remmina_file, "assistance_pass"));
-	}
-	gtk_grid_attach(GTK_GRID(grid), widget, 1, row+2, 1, 1);
+	widget = remmina_file_editor_create_password(gfe, grid, row + 2, 0,
+						     _("Assistance Password"),
+						     remmina_file_get_string(gfe->priv->remmina_file, "assistance_pass"),
+						     "assistance_pass");
 	gfe->priv->assistance_password = widget;
+	gfe->priv->assistance_password_label = gtk_grid_get_child_at(GTK_GRID(grid), 0, row + 2);
 
 	remmina_file_editor_assistance_enabled_check_on_toggled(NULL, gfe);
 
@@ -951,6 +994,33 @@ static GtkWidget *remmina_file_editor_create_text(RemminaFileEditor *gfe, GtkWid
 						setting_name, tooltip);
 }
 
+static GtkWidget *remmina_file_editor_create_usb_picker(RemminaFileEditor *gfe, GtkWidget *grid,
+							gint row, gint col, const gchar *label,
+							const gchar *value, gchar *setting_name,
+							const gchar *tooltip)
+{
+	TRACE_CALL(__func__);
+	GtkWidget *widget;
+	GtkWidget *selector;
+	GtkWidget *entry = NULL;
+
+	(void)gfe;
+	widget = gtk_label_new(label);
+	gtk_widget_show(widget);
+	gtk_widget_set_margin_end(widget, 40);
+	gtk_widget_set_valign(widget, GTK_ALIGN_START);
+	gtk_widget_set_halign(widget, GTK_ALIGN_START);
+	gtk_grid_attach(GTK_GRID(grid), widget, col, row, 1, 1);
+
+	selector = remmina_usb_picker_create_selector(value, tooltip, &entry);
+	gtk_widget_set_hexpand(selector, TRUE);
+	if (entry && setting_name)
+		gtk_widget_set_name(entry, setting_name);
+	gtk_grid_attach(GTK_GRID(grid), selector, col + 1, row, 1, 1);
+
+	return entry;
+}
+
 static GtkWidget *remmina_file_editor_create_textarea(RemminaFileEditor *gfe, GtkWidget *grid,
 						      gint row, gint col, const gchar *label, const gchar *value,
 						      gchar *setting_name)
@@ -1035,7 +1105,7 @@ static GtkWidget *remmina_file_editor_create_check(RemminaFileEditor *gfe, GtkWi
 {
 	TRACE_CALL(__func__);
 	GtkWidget *widget;
-	widget = gtk_check_button_new_with_label(label);
+	widget = strchr(label, '_') ? gtk_check_button_new_with_mnemonic(label) : gtk_check_button_new_with_label(label);
 	gtk_widget_show(widget);
 	if (setting_name)
 		gtk_widget_set_name(widget, setting_name);
@@ -1340,7 +1410,7 @@ static void remmina_file_editor_int_setting_filter(GtkEditable *editable, const 
 					    gint length, gint *position, gpointer data)
 {
 	for (int i = 0; i < length; i++) {
-		if (!isdigit(text[i]) && text[i] != '-') {
+		if (!g_ascii_isdigit(text[i])) {
 			g_signal_stop_emission_by_name(G_OBJECT(editable), "insert-text");
 			return;
 		}
@@ -1362,7 +1432,7 @@ static void remmina_file_editor_double_setting_filter(GtkEditable *editable, con
 }
 
 static GtkWidget *remmina_file_editor_create_int(RemminaFileEditor *gfe, GtkWidget *grid,
-						 gint row, gint col, const gchar *label, const gint value,
+						 gint row, gint col, const gchar *label, const gchar *value,
 						 gint left, gint right, gchar *setting_name)
 {
 	TRACE_CALL(__func__);
@@ -1389,13 +1459,8 @@ static GtkWidget *remmina_file_editor_create_int(RemminaFileEditor *gfe, GtkWidg
 	if (setting_name)
 		gtk_widget_set_name(widget, setting_name);
 
-	// Convert int to str.
-	int length = snprintf(NULL, 0, "%d", value) + 1; // +1 '\0' byte
-	char *str = malloc(length);
-	snprintf(str, length, "%d", value);
-
-	gtk_entry_set_text(GTK_ENTRY(widget), str);
-	free(str);
+	if (value)
+		gtk_entry_set_text(GTK_ENTRY(widget), value);
 
 	g_signal_connect(G_OBJECT(widget), "insert-text",
 			 G_CALLBACK(remmina_file_editor_int_setting_filter), NULL);
@@ -1448,6 +1513,601 @@ static GtkWidget *remmina_file_editor_create_double(RemminaFileEditor *gfe,
 
 
 
+static void remmina_file_editor_setting_row_free(gpointer data)
+{
+	RemminaSettingRow *row = data;
+	g_free(row->setting_name);
+	g_free(row->original_label);
+	g_free(row->search_text);
+	if (row->row_widgets)
+		g_ptr_array_free(row->row_widgets, TRUE);
+	g_free(row);
+}
+
+static void remmina_file_editor_clear_setting_rows(RemminaFileEditorPriv *priv)
+{
+	if (priv->setting_rows)
+		g_ptr_array_set_size(priv->setting_rows, 0);
+	priv->search_entry = NULL;
+	priv->search_grid = NULL;
+	priv->search_empty_label = NULL;
+}
+
+static RemminaFile *remmina_file_editor_get_defaults(RemminaFileEditorPriv *priv)
+{
+	if (!priv->default_file && remmina_pref_file && remmina_pref_file[0] != '\0')
+		priv->default_file = remmina_file_load(remmina_pref_file);
+	return priv->default_file;
+}
+
+static gchar *remmina_file_editor_widget_get_string(GtkWidget *widget, gboolean *is_bool)
+{
+	*is_bool = FALSE;
+	if (!widget)
+		return NULL;
+	if (GTK_IS_ENTRY(widget))
+		return g_strdup(gtk_entry_get_text(GTK_ENTRY(widget)));
+	if (GTK_IS_TEXT_VIEW(widget)) {
+		GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget));
+		GtkTextIter start, end;
+		gtk_text_buffer_get_start_iter(buffer, &start);
+		gtk_text_buffer_get_end_iter(buffer, &end);
+		return gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+	}
+	if (GTK_IS_COMBO_BOX(widget)) {
+		if (GTK_IS_COMBO_BOX_TEXT(widget)) {
+			GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+			if (GTK_IS_ENTRY(child))
+				return g_strdup(gtk_entry_get_text(GTK_ENTRY(child)));
+		}
+		gchar *text = remmina_public_combo_get_active_text(GTK_COMBO_BOX(widget));
+		return text ? text : g_strdup("");
+	}
+	if (GTK_IS_TOGGLE_BUTTON(widget)) {
+		*is_bool = TRUE;
+		return g_strdup(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ? "1" : "0");
+	}
+	if (GTK_IS_FILE_CHOOSER(widget)) {
+		gchar *filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(widget));
+		return filename ? filename : g_strdup("");
+	}
+	return NULL;
+}
+
+static gchar *remmina_file_editor_unescape_value(const gchar *value)
+{
+	if (!value)
+		return g_strdup("");
+	gchar *unescaped = g_uri_unescape_string(value, NULL);
+	return unescaped ? unescaped : g_strdup(value);
+}
+
+static gchar *remmina_file_editor_default_value(RemminaFileEditorPriv *priv, const gchar *setting_name,
+						gboolean is_bool)
+{
+	RemminaFile *defaults = remmina_file_editor_get_defaults(priv);
+	if (is_bool)
+		return g_strdup(remmina_file_get_int(defaults, setting_name, FALSE) ? "1" : "0");
+	const gchar *value = defaults ? remmina_file_get_string(defaults, setting_name) : NULL;
+	return g_strdup(value ? value : "");
+}
+
+static void remmina_file_editor_mark_dirty(RemminaFileEditor *gfe)
+{
+	if (!gfe || !gfe->priv || !gfe->priv->initialized)
+		return;
+	if (!gfe->priv->dirty) {
+		gfe->priv->dirty = TRUE;
+		if (gfe->priv->save_button)
+			gtk_widget_set_sensitive(gfe->priv->save_button, TRUE);
+	}
+}
+
+static void remmina_file_editor_mark_dirty_cb(GtkWidget *widget, RemminaFileEditor *gfe)
+{
+	(void)widget;
+	remmina_file_editor_mark_dirty(gfe);
+}
+
+static gboolean remmina_file_editor_confirm_discard(RemminaFileEditor *gfe)
+{
+	if (!gfe || !gfe->priv || !gfe->priv->dirty)
+		return TRUE;
+	GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(gfe), GTK_DIALOG_MODAL,
+						   GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+						   _("Discard unsaved changes?"));
+	gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+						 _("Your changes to this connection profile will be lost."));
+	gtk_dialog_add_button(GTK_DIALOG(dialog), _("_Cancel"), GTK_RESPONSE_CANCEL);
+	gtk_dialog_add_button(GTK_DIALOG(dialog), _("_Discard"), GTK_RESPONSE_REJECT);
+	gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+	return response == GTK_RESPONSE_REJECT;
+}
+
+static gboolean remmina_file_editor_delete_event(GtkWidget *widget, GdkEvent *event, RemminaFileEditor *gfe)
+{
+	(void)widget;
+	(void)event;
+	return !remmina_file_editor_confirm_discard(gfe);
+}
+
+static void remmina_file_editor_save_default_profile(RemminaFileEditor *gfe)
+{
+	RemminaFile *gf = remmina_file_dup(gfe->priv->remmina_file);
+	remmina_file_set_filename(gf, remmina_pref_file);
+	remmina_file_set_string(gf, "name", NULL);
+	remmina_file_set_string(gf, "server", NULL);
+	remmina_file_set_string(gf, "password", NULL);
+	remmina_file_set_string(gf, "precommand", NULL);
+	remmina_file_set_string(gf, "postcommand", NULL);
+	remmina_file_set_string(gf, "ssh_tunnel_server", NULL);
+	remmina_file_set_string(gf, "ssh_tunnel_password", NULL);
+	remmina_file_set_string(gf, "ssh_tunnel_passphrase", NULL);
+	remmina_file_save(gf);
+	remmina_file_free(gf);
+}
+
+static void remmina_file_editor_update_row_modified(RemminaFileEditor *gfe, RemminaSettingRow *row)
+{
+	if (!gfe || !row || !row->widget || !row->setting_name)
+		return;
+	gboolean is_bool = FALSE;
+	gchar *current = remmina_file_editor_widget_get_string(row->widget, &is_bool);
+	if (!current)
+		return;
+	gchar *default_value = remmina_file_editor_default_value(gfe->priv, row->setting_name, is_bool);
+	if (GTK_IS_TEXT_VIEW(row->widget)) {
+		gchar *unescaped_default = remmina_file_editor_unescape_value(default_value);
+		g_free(default_value);
+		default_value = unescaped_default;
+	}
+	gboolean modified = g_strcmp0(current, default_value) != 0;
+	g_free(current);
+	g_free(default_value);
+	if (modified == row->modified)
+		return;
+	row->modified = modified;
+	if (row->label && row->original_label) {
+		gchar *text = modified ? g_strdup_printf("%s *", row->original_label) : g_strdup(row->original_label);
+		gtk_label_set_text(GTK_LABEL(row->label), text);
+		g_free(text);
+		if (modified)
+			gtk_widget_set_tooltip_text(row->label, _("Modified from default. Right-click to reset."));
+		else
+			gtk_widget_set_tooltip_text(row->label, NULL);
+	}
+}
+
+static void remmina_file_editor_entry_clear_validation_error(GtkEntry *entry)
+{
+	if (!g_object_get_data(G_OBJECT(entry), "remmina-validation-error"))
+		return;
+	const gchar *previous_icon = g_object_get_data(G_OBJECT(entry),
+						       "remmina-validation-error-previous-icon");
+	gboolean was_activatable = GPOINTER_TO_INT(
+		g_object_get_data(G_OBJECT(entry), "remmina-validation-error-previous-icon-activatable"));
+	gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_SECONDARY, previous_icon);
+	if (previous_icon)
+		gtk_entry_set_icon_activatable(entry, GTK_ENTRY_ICON_SECONDARY, was_activatable);
+	gtk_entry_set_icon_tooltip_text(entry, GTK_ENTRY_ICON_SECONDARY, NULL);
+	g_object_set_data(G_OBJECT(entry), "remmina-validation-error", NULL);
+	g_object_set_data(G_OBJECT(entry), "remmina-validation-error-previous-icon", NULL);
+}
+
+static void remmina_file_editor_entry_set_validation_error(GtkEntry *entry, const gchar *message)
+{
+	if (!g_object_get_data(G_OBJECT(entry), "remmina-validation-error")) {
+		const gchar *current_icon = gtk_entry_get_icon_name(entry, GTK_ENTRY_ICON_SECONDARY);
+		g_object_set_data_full(G_OBJECT(entry), "remmina-validation-error-previous-icon",
+				       g_strdup(current_icon), g_free);
+		g_object_set_data(G_OBJECT(entry), "remmina-validation-error-previous-icon-activatable",
+				  GINT_TO_POINTER(gtk_entry_get_icon_activatable(entry, GTK_ENTRY_ICON_SECONDARY)));
+		g_object_set_data(G_OBJECT(entry), "remmina-validation-error", GINT_TO_POINTER(1));
+	}
+	gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_SECONDARY, "dialog-error-symbolic");
+	gtk_entry_set_icon_tooltip_text(entry, GTK_ENTRY_ICON_SECONDARY, message);
+}
+
+static void remmina_file_editor_setting_changed(GtkWidget *widget, RemminaSettingRow *row)
+{
+	if (GTK_IS_ENTRY(widget)) {
+		remmina_file_editor_entry_clear_validation_error(GTK_ENTRY(widget));
+	} else if (GTK_IS_COMBO_BOX(widget)) {
+		GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+		if (GTK_IS_ENTRY(child))
+			remmina_file_editor_entry_clear_validation_error(GTK_ENTRY(child));
+	}
+	remmina_file_editor_mark_dirty(row->gfe);
+	remmina_file_editor_update_row_modified(row->gfe, row);
+}
+
+static gboolean remmina_file_editor_validate_row_focus_out(GtkWidget *widget, GdkEvent *event,
+							   RemminaSettingRow *row)
+{
+	(void)event;
+	if (!row || !row->gfe || !row->setting_name || !row->widget)
+		return FALSE;
+	gboolean is_bool = FALSE;
+	gchar *value = remmina_file_editor_widget_get_string(row->widget, &is_bool);
+	if (!value)
+		return FALSE;
+	GError *err = NULL;
+	gboolean valid = TRUE;
+	if (is_bool) {
+		gboolean bool_val = g_strcmp0(value, "1") == 0;
+		valid = remmina_file_editor_validate_settings(row->gfe, row->setting_name, &bool_val, &err);
+	} else {
+		valid = remmina_file_editor_validate_settings(row->gfe, row->setting_name, value, &err);
+	}
+	GtkWidget *target = widget;
+	if (GTK_IS_COMBO_BOX(widget))
+		target = gtk_bin_get_child(GTK_BIN(widget));
+	if (GTK_IS_ENTRY(target)) {
+		if (!valid && err) {
+			remmina_file_editor_entry_set_validation_error(GTK_ENTRY(target), err->message);
+		} else {
+			remmina_file_editor_entry_clear_validation_error(GTK_ENTRY(target));
+		}
+	}
+	if (err)
+		g_error_free(err);
+	g_free(value);
+	return FALSE;
+}
+
+static void remmina_file_editor_combo_set_value(GtkWidget *combo, const gchar *value)
+{
+	if (GTK_IS_COMBO_BOX_TEXT(combo)) {
+		GtkWidget *child = gtk_bin_get_child(GTK_BIN(combo));
+		if (GTK_IS_ENTRY(child)) {
+			gtk_entry_set_text(GTK_ENTRY(child), value ? value : "");
+			return;
+		}
+	}
+	GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(combo));
+	if (!model)
+		return;
+	GtkTreeIter iter;
+	gboolean valid;
+	gint index = 0;
+	for (valid = gtk_tree_model_get_iter_first(model, &iter); valid;
+	     valid = gtk_tree_model_iter_next(model, &iter), index++) {
+		gchar *key = NULL;
+		gtk_tree_model_get(model, &iter, 0, &key, -1);
+		gboolean match = g_strcmp0(key, value) == 0;
+		g_free(key);
+		if (match) {
+			gtk_combo_box_set_active(GTK_COMBO_BOX(combo), index);
+			return;
+		}
+	}
+}
+
+static void remmina_file_editor_widget_set_value(GtkWidget *widget, const gchar *value)
+{
+	if (!widget)
+		return;
+	if (GTK_IS_ENTRY(widget)) {
+		gtk_entry_set_text(GTK_ENTRY(widget), value ? value : "");
+	} else if (GTK_IS_TEXT_VIEW(widget)) {
+		gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget)), value ? value : "", -1);
+	} else if (GTK_IS_COMBO_BOX(widget)) {
+		remmina_file_editor_combo_set_value(widget, value);
+	} else if (GTK_IS_TOGGLE_BUTTON(widget)) {
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),
+					     value != NULL && g_strcmp0(value, "0") != 0);
+	} else if (GTK_IS_FILE_CHOOSER(widget)) {
+		GtkWidget *check = g_object_get_data(G_OBJECT(widget), "check");
+		gboolean active = value != NULL && value[0] == '/';
+		if (check)
+			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check), active);
+		if (active)
+			gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(widget), value);
+		else
+			gtk_file_chooser_unselect_all(GTK_FILE_CHOOSER(widget));
+	}
+}
+
+static void remmina_file_editor_reset_row(RemminaFileEditor *gfe, RemminaSettingRow *row)
+{
+	if (!gfe || !row || !row->widget || !row->setting_name)
+		return;
+	gboolean is_bool = FALSE;
+	gchar *current = remmina_file_editor_widget_get_string(row->widget, &is_bool);
+	g_free(current);
+	gchar *default_value = remmina_file_editor_default_value(gfe->priv, row->setting_name, is_bool);
+	if (GTK_IS_TEXT_VIEW(row->widget)) {
+		gchar *unescaped_default = remmina_file_editor_unescape_value(default_value);
+		g_free(default_value);
+		default_value = unescaped_default;
+	}
+	remmina_file_editor_widget_set_value(row->widget, default_value);
+	g_free(default_value);
+	remmina_file_editor_mark_dirty(gfe);
+	remmina_file_editor_update_row_modified(gfe, row);
+}
+
+static void remmina_file_editor_reset_activate_cb(GtkMenuItem *item, RemminaSettingRow *row)
+{
+	(void)item;
+	remmina_file_editor_reset_row(row->gfe, row);
+}
+
+static void remmina_file_editor_populate_reset_menu(GtkWidget *widget, GtkWidget *popup, RemminaSettingRow *row)
+{
+	(void)widget;
+	if (!popup || !GTK_IS_MENU(popup) || !row || !row->setting_name)
+		return;
+	GtkWidget *separator = gtk_separator_menu_item_new();
+	gtk_widget_show(separator);
+	gtk_menu_shell_append(GTK_MENU_SHELL(popup), separator);
+	GtkWidget *item = gtk_menu_item_new_with_label(_("Reset to default"));
+	g_signal_connect(item, "activate", G_CALLBACK(remmina_file_editor_reset_activate_cb), row);
+	gtk_widget_show(item);
+	gtk_menu_shell_append(GTK_MENU_SHELL(popup), item);
+}
+
+static gboolean remmina_file_editor_setting_is_list(const gchar *name)
+{
+	return g_strcmp0(name, "dvc") == 0 || g_strcmp0(name, "vc") == 0 ||
+	       g_strcmp0(name, "printer_overrides") == 0;
+}
+
+static void remmina_file_editor_edit_list_cb(GtkMenuItem *item, RemminaSettingRow *row)
+{
+	(void)item;
+	if (!row || !row->gfe || !row->widget || !row->setting_name)
+		return;
+	gboolean is_printer = g_strcmp0(row->setting_name, "printer_overrides") == 0;
+	const gchar *separator = is_printer ? ";" : ",";
+	gchar *current = remmina_file_editor_widget_get_string(row->widget, &(gboolean){ FALSE });
+	if (!current)
+		current = g_strdup("");
+	GtkWidget *dialog = gtk_dialog_new_with_buttons(
+		is_printer ? _("Edit printer overrides") : _("Edit channel list"),
+		GTK_WINDOW(row->gfe), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+		_("_Cancel"), GTK_RESPONSE_CANCEL, _("_OK"), GTK_RESPONSE_OK, NULL);
+	gtk_window_set_default_size(GTK_WINDOW(dialog), 560, 320);
+	GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+	GtkWidget *label = gtk_label_new(is_printer ?
+		_("One printer override per line, formatted as \"printer\":\"driver\".") :
+		_("One channel per line."));
+	gtk_widget_set_halign(label, GTK_ALIGN_START);
+	GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+	gtk_widget_set_vexpand(scrolled, TRUE);
+	GtkWidget *view = gtk_text_view_new();
+	gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view), 6);
+	gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view), 6);
+	gtk_container_add(GTK_CONTAINER(scrolled), view);
+	gchar **parts = g_strsplit(current, separator, -1);
+	GString *initial = g_string_new(NULL);
+	for (guint i = 0; parts[i] != NULL; i++) {
+		if (parts[i][0] == '\0')
+			continue;
+		if (initial->len > 0)
+			g_string_append_c(initial, '\n');
+		g_string_append(initial, parts[i]);
+	}
+	g_strfreev(parts);
+	gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), initial->str, -1);
+	g_string_free(initial, TRUE);
+	g_free(current);
+	gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(box), scrolled, TRUE, TRUE, 0);
+	gtk_box_pack_start(GTK_BOX(content), box, TRUE, TRUE, 0);
+	gtk_widget_show_all(dialog);
+	if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
+		GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+		GtkTextIter start, end;
+		gtk_text_buffer_get_start_iter(buffer, &start);
+		gtk_text_buffer_get_end_iter(buffer, &end);
+		gchar *text = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+		gchar **lines = g_strsplit(text, "\n", -1);
+		GString *joined = g_string_new(NULL);
+		for (guint i = 0; lines[i] != NULL; i++) {
+			g_strstrip(lines[i]);
+			if (lines[i][0] == '\0')
+				continue;
+			if (joined->len > 0)
+				g_string_append(joined, separator);
+			g_string_append(joined, lines[i]);
+		}
+		g_strfreev(lines);
+		g_free(text);
+		remmina_file_editor_widget_set_value(row->widget, joined->str);
+		g_string_free(joined, TRUE);
+		remmina_file_editor_mark_dirty(row->gfe);
+		remmina_file_editor_update_row_modified(row->gfe, row);
+	}
+	gtk_widget_destroy(dialog);
+}
+
+static gboolean remmina_file_editor_setting_context_menu(GtkWidget *widget, GdkEventButton *event,
+							  RemminaSettingRow *row)
+{
+	if (!event || event->type != GDK_BUTTON_PRESS || event->button != 3)
+		return FALSE;
+	if (!row || !row->widget || !row->setting_name)
+		return FALSE;
+	/* Let the default cut/copy/paste context menu run on text input widgets,
+	 * except for list settings which need our "Edit list..." menu. */
+	if ((GTK_IS_ENTRY(widget) || GTK_IS_TEXT_VIEW(widget)) &&
+	    !remmina_file_editor_setting_is_list(row->setting_name))
+		return FALSE;
+	GtkWidget *menu = gtk_menu_new();
+	if (remmina_file_editor_setting_is_list(row->setting_name)) {
+		GtkWidget *edit_item = gtk_menu_item_new_with_label(_("Edit list…"));
+		g_signal_connect(edit_item, "activate", G_CALLBACK(remmina_file_editor_edit_list_cb), row);
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), edit_item);
+	}
+	GtkWidget *item = gtk_menu_item_new_with_label(_("Reset to default"));
+	g_signal_connect(item, "activate", G_CALLBACK(remmina_file_editor_reset_activate_cb), row);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+	gtk_widget_show_all(menu);
+#if GTK_CHECK_VERSION(3, 22, 0)
+	gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+#else
+	gtk_menu_popup(GTK_MENU(menu), NULL, NULL, NULL, NULL, event->button, event->time);
+#endif
+	g_signal_connect_swapped(menu, "deactivate", G_CALLBACK(gtk_widget_destroy), menu);
+	return TRUE;
+}
+
+static void remmina_file_editor_connect_row_signals(RemminaSettingRow *row)
+{
+	GtkWidget *widget = row->widget;
+	if (!widget)
+		return;
+	if (GTK_IS_ENTRY(widget)) {
+		g_signal_connect(widget, "changed", G_CALLBACK(remmina_file_editor_setting_changed), row);
+		g_signal_connect(widget, "focus-out-event", G_CALLBACK(remmina_file_editor_validate_row_focus_out), row);
+		g_signal_connect(widget, "populate-popup", G_CALLBACK(remmina_file_editor_populate_reset_menu), row);
+	} else if (GTK_IS_TEXT_VIEW(widget)) {
+		g_signal_connect(gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget)), "changed",
+				 G_CALLBACK(remmina_file_editor_setting_changed), row);
+		g_signal_connect(widget, "populate-popup", G_CALLBACK(remmina_file_editor_populate_reset_menu), row);
+	} else if (GTK_IS_COMBO_BOX(widget)) {
+		g_signal_connect(widget, "changed", G_CALLBACK(remmina_file_editor_setting_changed), row);
+		GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+		if (GTK_IS_ENTRY(child)) {
+			g_signal_connect(child, "changed", G_CALLBACK(remmina_file_editor_setting_changed), row);
+			g_signal_connect(child, "focus-out-event", G_CALLBACK(remmina_file_editor_validate_row_focus_out), row);
+			g_signal_connect(child, "populate-popup", G_CALLBACK(remmina_file_editor_populate_reset_menu), row);
+		}
+	} else if (GTK_IS_TOGGLE_BUTTON(widget)) {
+		g_signal_connect(widget, "toggled", G_CALLBACK(remmina_file_editor_setting_changed), row);
+	} else if (GTK_IS_FILE_CHOOSER(widget)) {
+		g_signal_connect(widget, "file-set", G_CALLBACK(remmina_file_editor_setting_changed), row);
+		GtkWidget *check = g_object_get_data(G_OBJECT(widget), "check");
+		if (check)
+			g_signal_connect(check, "toggled", G_CALLBACK(remmina_file_editor_setting_changed), row);
+	}
+	if (!GTK_IS_ENTRY(widget) || gtk_widget_get_parent(widget) != NULL)
+		g_signal_connect(widget, "button-press-event",
+				 G_CALLBACK(remmina_file_editor_setting_context_menu), row);
+}
+
+static void remmina_file_editor_connect_dirty_widget(GtkWidget *widget, RemminaFileEditor *gfe)
+{
+	if (widget == gfe->priv->search_entry ||
+	    widget == gfe->priv->save_as_default_check ||
+	    widget == gfe->priv->behavior_save_before_connect_check)
+		return;
+	if (GTK_IS_COMBO_BOX(widget)) {
+		g_signal_connect(widget, "changed", G_CALLBACK(remmina_file_editor_mark_dirty_cb), gfe);
+		GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+		if (child && child != widget)
+			remmina_file_editor_connect_dirty_widget(child, gfe);
+	} else if (GTK_IS_ENTRY(widget)) {
+		g_signal_connect(widget, "changed", G_CALLBACK(remmina_file_editor_mark_dirty_cb), gfe);
+	} else if (GTK_IS_TOGGLE_BUTTON(widget)) {
+		g_signal_connect(widget, "toggled", G_CALLBACK(remmina_file_editor_mark_dirty_cb), gfe);
+	} else if (GTK_IS_TEXT_VIEW(widget)) {
+		g_signal_connect(gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget)), "changed",
+				 G_CALLBACK(remmina_file_editor_mark_dirty_cb), gfe);
+	} else if (GTK_IS_FILE_CHOOSER(widget)) {
+		g_signal_connect(widget, "file-set", G_CALLBACK(remmina_file_editor_mark_dirty_cb), gfe);
+	}
+	if (GTK_IS_CONTAINER(widget)) {
+		GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+		for (GList *l = children; l != NULL; l = l->next)
+			remmina_file_editor_connect_dirty_widget(GTK_WIDGET(l->data), gfe);
+		g_list_free(children);
+	}
+}
+
+static GHashTable *remmina_file_editor_grid_children(GtkWidget *grid)
+{
+	GHashTable *children_set = g_hash_table_new(g_direct_hash, g_direct_equal);
+	GList *children = gtk_container_get_children(GTK_CONTAINER(grid));
+	for (GList *l = children; l != NULL; l = l->next)
+		g_hash_table_add(children_set, l->data);
+	g_list_free(children);
+	return children_set;
+}
+
+static void remmina_file_editor_add_setting_row(RemminaFileEditor *gfe, GtkWidget *grid, GtkWidget *header,
+						const RemminaProtocolSetting *setting, const gchar *setting_name,
+						GHashTable *before_children)
+{
+	RemminaSettingRow *row = g_new0(RemminaSettingRow, 1);
+	row->gfe = gfe;
+	row->grid = grid;
+	row->header = header;
+	row->setting_name = g_strdup(setting_name ? setting_name : "");
+	row->row_widgets = g_ptr_array_new();
+
+	GList *children = gtk_container_get_children(GTK_CONTAINER(grid));
+	for (GList *l = children; l != NULL; l = l->next) {
+		GtkWidget *child = GTK_WIDGET(l->data);
+		if (g_hash_table_contains(before_children, child))
+			continue;
+		g_ptr_array_add(row->row_widgets, child);
+		if (!row->label && GTK_IS_LABEL(child)) {
+			row->label = child;
+			row->original_label = g_strdup(gtk_label_get_text(GTK_LABEL(child)));
+		}
+	}
+	g_list_free(children);
+	g_hash_table_destroy(before_children);
+
+	row->widget = g_hash_table_lookup(gfe->priv->setting_widgets, setting_name);
+	const gchar *label_text = setting->label ? g_dgettext(gfe->priv->plugin->domain, setting->label) : "";
+	gchar *haystack = g_strdup_printf("%s %s", setting->name ? setting->name : "",
+					  label_text ? label_text : "");
+	row->search_text = g_utf8_casefold(haystack, -1);
+	g_free(haystack);
+	if (row->widget) {
+		if (row->label)
+			gtk_label_set_mnemonic_widget(GTK_LABEL(row->label), row->widget);
+		remmina_file_editor_connect_row_signals(row);
+		remmina_file_editor_update_row_modified(gfe, row);
+	}
+	g_ptr_array_add(gfe->priv->setting_rows, row);
+}
+
+static void remmina_file_editor_search_changed(GtkEntry *entry, RemminaFileEditor *gfe)
+{
+	RemminaFileEditorPriv *priv = gfe->priv;
+	if (!priv->setting_rows || !priv->search_grid)
+		return;
+	const gchar *query = gtk_entry_get_text(entry);
+	gchar *needle = (query && query[0] != '\0') ? g_utf8_casefold(query, -1) : NULL;
+	GHashTable *visible_headers = g_hash_table_new(g_direct_hash, g_direct_equal);
+	guint visible_count = 0;
+
+	for (guint i = 0; i < priv->setting_rows->len; i++) {
+		RemminaSettingRow *row = g_ptr_array_index(priv->setting_rows, i);
+		if (row->grid != priv->search_grid)
+			continue;
+		gboolean visible = TRUE;
+		if (needle)
+			visible = row->search_text && strstr(row->search_text, needle) != NULL;
+		for (guint j = 0; j < row->row_widgets->len; j++)
+			gtk_widget_set_visible(g_ptr_array_index(row->row_widgets, j), visible);
+		if (visible) {
+			visible_count++;
+			if (row->header)
+				g_hash_table_add(visible_headers, row->header);
+		}
+	}
+
+	for (guint i = 0; i < priv->setting_rows->len; i++) {
+		RemminaSettingRow *row = g_ptr_array_index(priv->setting_rows, i);
+		if (row->grid == priv->search_grid && row->header)
+			gtk_widget_set_visible(row->header,
+					       needle == NULL || g_hash_table_contains(visible_headers, row->header));
+	}
+	if (priv->search_empty_label)
+		gtk_widget_set_visible(priv->search_empty_label, needle != NULL && visible_count == 0);
+	g_hash_table_destroy(visible_headers);
+	g_free(needle);
+}
+
 static void remmina_file_editor_create_settings(RemminaFileEditor *gfe, GtkWidget *grid,
 						const RemminaProtocolSetting *settings)
 {
@@ -1458,10 +2118,34 @@ static void remmina_file_editor_create_settings(RemminaFileEditor *gfe, GtkWidge
 	gint grid_column = 0;
 	gchar **strarr;
 	gchar *setting_name;
-	const gchar *escaped;
+	const gchar *current_group = NULL;
+	GtkWidget *current_header = NULL;
 
 	while (settings->type != REMMINA_PROTOCOL_SETTING_TYPE_END) {
 		setting_name = (gchar *)(remmina_plugin_manager_get_canonical_setting_name(settings));
+		if (g_strcmp0(settings->group, current_group) != 0) {
+			current_group = settings->group;
+			current_header = NULL;
+			if (settings->group) {
+				if (grid_column > 0) {
+					grid_row++;
+					grid_column = 0;
+				}
+				GtkWidget *header = gtk_label_new(NULL);
+				gchar *markup = g_markup_printf_escaped("<b>%s</b>",
+								       g_dgettext(priv->plugin->domain, settings->group));
+				gtk_label_set_markup(GTK_LABEL(header), markup);
+				g_free(markup);
+				gtk_widget_set_halign(header, GTK_ALIGN_START);
+				gtk_widget_set_margin_top(header, 6);
+				gtk_widget_show(header);
+				gtk_grid_attach(GTK_GRID(grid), header, 0, grid_row, 2, 1);
+				current_header = header;
+				grid_row++;
+				grid_column = 0;
+			}
+		}
+		GHashTable *before_children = remmina_file_editor_grid_children(grid);
 		switch (settings->type) {
 		case REMMINA_PROTOCOL_SETTING_TYPE_SERVER:
 			remmina_file_editor_create_server(gfe, settings, grid, grid_row);
@@ -1518,15 +2202,28 @@ static void remmina_file_editor_create_settings(RemminaFileEditor *gfe, GtkWidge
 			grid_row++;
 			break;
 
-		case REMMINA_PROTOCOL_SETTING_TYPE_TEXTAREA:
-			escaped = remmina_file_get_string(priv->remmina_file, setting_name);
-			escaped = g_uri_unescape_string(escaped, NULL);
-			widget = remmina_file_editor_create_textarea(gfe, grid, grid_row, 0,
-								     g_dgettext(priv->plugin->domain, settings->label), escaped,
-								     setting_name);
+		case REMMINA_PROTOCOL_SETTING_TYPE_USB_PICKER:
+			widget = remmina_file_editor_create_usb_picker(gfe, grid, grid_row, 0,
+								       g_dgettext(priv->plugin->domain, settings->label),
+								       remmina_file_get_string(priv->remmina_file, setting_name),
+								       setting_name,
+								       settings->opt2 ? _((const gchar *)settings->opt2) : NULL);
 			g_hash_table_insert(priv->setting_widgets, setting_name, widget);
 			grid_row++;
 			break;
+
+		case REMMINA_PROTOCOL_SETTING_TYPE_TEXTAREA: {
+			gchar *unescaped = remmina_file_editor_unescape_value(
+				remmina_file_get_string(priv->remmina_file, setting_name));
+			widget = remmina_file_editor_create_textarea(
+				gfe, grid, grid_row, 0,
+				g_dgettext(priv->plugin->domain, settings->label), unescaped,
+				setting_name);
+			g_free(unescaped);
+			g_hash_table_insert(priv->setting_widgets, setting_name, widget);
+			grid_row++;
+			break;
+		}
 
 		case REMMINA_PROTOCOL_SETTING_TYPE_SELECT:
 			widget = remmina_file_editor_create_select(gfe, grid, grid_row, 0,
@@ -1583,7 +2280,7 @@ static void remmina_file_editor_create_settings(RemminaFileEditor *gfe, GtkWidge
 		case REMMINA_PROTOCOL_SETTING_TYPE_INT:
 			widget = remmina_file_editor_create_int(gfe, grid, grid_row, 0,
 								g_dgettext(priv->plugin->domain, settings->label),
-								remmina_file_get_int(priv->remmina_file, setting_name, 0),
+								remmina_file_get_string(priv->remmina_file, setting_name),
 								0, 40, setting_name);
 			g_hash_table_insert(priv->setting_widgets, setting_name, widget);
 			if (settings->opt2)
@@ -1604,6 +2301,8 @@ static void remmina_file_editor_create_settings(RemminaFileEditor *gfe, GtkWidge
 		default:
 			break;
 		}
+		remmina_file_editor_add_setting_row(gfe, grid, current_header, settings, setting_name,
+						    before_children);
 		/* If the setting wants compactness, move to the next column */
 		if (settings->compact)
 			grid_column++;
@@ -1627,7 +2326,7 @@ static void remmina_file_editor_create_behavior_tab(RemminaFileEditor *gfe)
 	const gchar *cs;
 
 	/* The Behavior tab (implementation) */
-	grid = remmina_file_editor_create_notebook_tab(gfe, NULL, _("Behavior"), 20, 2);
+	grid = remmina_file_editor_create_notebook_tab(gfe, NULL, _("Be_havior"), 20, 2);
 
 	/* Execute Command frame */
 	remmina_public_create_group(GTK_GRID(grid), _("Execute a Command"), 0, 1, 2);
@@ -1671,9 +2370,18 @@ static void remmina_file_editor_create_behavior_tab(RemminaFileEditor *gfe)
 									 /* Startup frame */
 	remmina_public_create_group(GTK_GRID(grid), _("Unexpected disconnect"), 14, 1, 2);
 
-	/* Autostart profile option */
+	/* Disconnect option */
 	priv->behavior_disconnect = remmina_file_editor_create_check(gfe, grid, 18, 1, _("Keep window from closing if not disconnected by Remmina"),
 								     remmina_file_get_int(priv->remmina_file, "disconnect-prompt", FALSE), "disconnect-prompt");
+
+	remmina_public_create_group(GTK_GRID(grid), _("Defaults and connecting"), 20, 1, 2);
+
+	priv->behavior_save_before_connect_check =
+		remmina_file_editor_create_check(gfe, grid, 22, 1, _("_Save the profile before connecting"),
+						 TRUE, NULL);
+	priv->save_as_default_check =
+		remmina_file_editor_create_check(gfe, grid, 24, 1, _("Use these settings as _defaults for new profiles"),
+						 FALSE, NULL);
 }
 
 static void remmina_file_editor_ssh_combo_populate_cb(gpointer data, gpointer user_data)
@@ -1925,14 +2633,10 @@ static void remmina_file_editor_create_ssh_tunnel_tab(RemminaFileEditor *gfe, Re
 									       GTK_FILE_CHOOSER_ACTION_OPEN, "ssh_tunnel_certfile");
 	row++;
 
-	widget = gtk_label_new(_("Password to unlock private key"));
-	gtk_grid_attach(GTK_GRID(grid), widget, 0, row, 1, 1);
-	widget = gtk_entry_new();
-	gtk_grid_attach(GTK_GRID(grid), widget, 1, row, 2, 1);
-	gtk_entry_set_max_length(GTK_ENTRY(widget), 300);
-	gtk_entry_set_visibility(GTK_ENTRY(widget), FALSE);
-	gtk_widget_set_hexpand(widget, TRUE);
-	priv->ssh_tunnel_passphrase = widget;
+	priv->ssh_tunnel_passphrase = remmina_file_editor_create_password(gfe, grid, row, 0,
+									 _("Password to unlock private key"),
+									 remmina_file_get_string(priv->remmina_file, "ssh_tunnel_passphrase"),
+									 "ssh_tunnel_passphrase");
 	row++;
 
 	/* Set the values */
@@ -1995,6 +2699,34 @@ static void remmina_file_editor_create_ssh_tunnel_tab(RemminaFileEditor *gfe, Re
 #endif
 }
 
+static void remmina_file_editor_add_search_entry(RemminaFileEditor *gfe, GtkWidget *grid)
+{
+	GtkWidget *tabbody = gtk_widget_get_parent(grid);
+	if (!GTK_IS_BOX(tabbody))
+		return;
+	GtkWidget *search_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_container_set_border_width(GTK_CONTAINER(search_box), 10);
+	GtkWidget *entry = gtk_search_entry_new();
+	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), _("Filter settings"));
+	gtk_widget_set_tooltip_text(entry, _("Filter settings by name or description"));
+	gtk_box_pack_start(GTK_BOX(search_box), entry, TRUE, TRUE, 0);
+	gtk_box_pack_start(GTK_BOX(tabbody), search_box, FALSE, FALSE, 0);
+	gtk_box_reorder_child(GTK_BOX(tabbody), search_box, 0);
+	gtk_widget_show_all(search_box);
+	GtkWidget *empty_label = gtk_label_new(_("No settings match your filter."));
+	gtk_style_context_add_class(gtk_widget_get_style_context(empty_label), "dim-label");
+	gtk_widget_set_margin_top(empty_label, 6);
+	gtk_widget_set_no_show_all(empty_label, TRUE);
+	gtk_widget_show(empty_label);
+	gtk_widget_set_visible(empty_label, FALSE);
+	gtk_box_pack_start(GTK_BOX(tabbody), empty_label, FALSE, FALSE, 0);
+	gtk_box_reorder_child(GTK_BOX(tabbody), empty_label, 1);
+	gfe->priv->search_entry = entry;
+	gfe->priv->search_grid = grid;
+	gfe->priv->search_empty_label = empty_label;
+	g_signal_connect(entry, "search-changed", G_CALLBACK(remmina_file_editor_search_changed), gfe);
+}
+
 static void remmina_file_editor_create_all_settings(RemminaFileEditor *gfe)
 {
 	TRACE_CALL(__func__);
@@ -2007,17 +2739,19 @@ static void remmina_file_editor_create_all_settings(RemminaFileEditor *gfe)
 		{ REMMINA_PROTOCOL_SETTING_TYPE_END,	  NULL,		NULL, FALSE, NULL, NULL }
 	};
 
+	remmina_file_editor_clear_setting_rows(priv);
 	remmina_file_editor_create_notebook_container(gfe);
 
 	/* The Basic tab */
 	if (priv->plugin->basic_settings) {
-		grid = remmina_file_editor_create_notebook_tab(gfe, NULL, _("Basic"), 20, 2);
+		grid = remmina_file_editor_create_notebook_tab(gfe, NULL, _("_Basic"), 20, 2);
 		remmina_file_editor_create_settings(gfe, grid, priv->plugin->basic_settings);
 	}
 
 	/* The Advanced tab */
 	if (priv->plugin->advanced_settings) {
-		grid = remmina_file_editor_create_notebook_tab(gfe, NULL, _("Advanced"), 20, 2);
+		grid = remmina_file_editor_create_notebook_tab(gfe, NULL, _("_Advanced"), 20, 2);
+		remmina_file_editor_add_search_entry(gfe, grid);
 		remmina_file_editor_create_settings(gfe, grid, priv->plugin->advanced_settings);
 	}
 
@@ -2028,7 +2762,7 @@ static void remmina_file_editor_create_all_settings(RemminaFileEditor *gfe)
 	remmina_file_editor_create_ssh_tunnel_tab(gfe, priv->plugin->ssh_setting);
 
 	/* Notes tab */
-	grid = remmina_file_editor_create_notebook_tab(gfe, NULL, _("Notes"), 1, 1);
+	grid = remmina_file_editor_create_notebook_tab(gfe, NULL, _("_Notes"), 1, 1);
 	remmina_file_editor_create_settings(gfe, grid, notes_settings);
 }
 
@@ -2036,7 +2770,43 @@ static void remmina_file_editor_protocol_combo_on_changed(GtkComboBox *combo, Re
 {
 	TRACE_CALL(__func__);
 	RemminaFileEditorPriv *priv = gfe->priv;
-	gchar *protocol;
+
+	if (priv->suppress_protocol_change) {
+		priv->suppress_protocol_change = FALSE;
+		return;
+	}
+	gchar *protocol = remmina_public_combo_get_active_text(combo);
+	if (priv->initialized && priv->dirty && g_strcmp0(protocol, priv->current_protocol) != 0) {
+		GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(gfe), GTK_DIALOG_MODAL,
+							   GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+							   _("Switching protocol will discard unsaved changes. Continue?"));
+		gtk_dialog_add_button(GTK_DIALOG(dialog), _("_Cancel"), GTK_RESPONSE_CANCEL);
+		gtk_dialog_add_button(GTK_DIALOG(dialog), _("_Switch"), GTK_RESPONSE_OK);
+		gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+		gtk_widget_destroy(dialog);
+		if (response != GTK_RESPONSE_OK) {
+			GtkTreeModel *model = gtk_combo_box_get_model(combo);
+			GtkTreeIter iter;
+			gboolean valid = gtk_tree_model_get_iter_first(model, &iter);
+			gint index = 0;
+			while (valid) {
+				gchar *name = NULL;
+				gtk_tree_model_get(model, &iter, 0, &name, -1);
+				gboolean match = g_strcmp0(name, priv->current_protocol) == 0;
+				g_free(name);
+				if (match) {
+					priv->suppress_protocol_change = TRUE;
+					gtk_combo_box_set_active(combo, index);
+					break;
+				}
+				valid = gtk_tree_model_iter_next(model, &iter);
+				index++;
+			}
+			g_free(protocol);
+			return;
+		}
+	}
+	remmina_file_editor_mark_dirty(gfe);
 
 	if (priv->config_container) {
 		gtk_widget_destroy(priv->config_container);
@@ -2046,6 +2816,7 @@ static void remmina_file_editor_protocol_combo_on_changed(GtkComboBox *combo, Re
 		gtk_widget_destroy(priv->config_scrollable);
 		priv->config_scrollable = NULL;
 	}
+	remmina_file_editor_clear_setting_rows(priv);
 
 	if (priv->builder != NULL) g_object_unref(priv->builder);
 	priv->builder = NULL;
@@ -2078,10 +2849,11 @@ static void remmina_file_editor_protocol_combo_on_changed(GtkComboBox *combo, Re
 
 	g_hash_table_remove_all(priv->setting_widgets);
 
-	protocol = remmina_public_combo_get_active_text(combo);
 	if (protocol) {
 		priv->plugin = (RemminaProtocolPlugin *)remmina_plugin_manager_get_plugin(REMMINA_PLUGIN_TYPE_PROTOCOL,
 											  protocol);
+		g_free(priv->current_protocol);
+		priv->current_protocol = g_strdup(protocol);
 		g_free(protocol);
 		remmina_file_editor_create_all_settings(gfe);
 	}
@@ -2133,8 +2905,14 @@ static gboolean remmina_file_editor_validate_settings(RemminaFileEditor *	gfe,
 	RemminaFileEditorPriv *priv = gfe->priv;
 	protocol_plugin = priv->plugin;
 
-	setting_iter = protocol_plugin->basic_settings;
-	if (setting_iter) {
+	const RemminaProtocolSetting *setting_lists[] = {
+		protocol_plugin->basic_settings,
+		protocol_plugin->advanced_settings
+	};
+	for (guint list_index = 0; list_index < G_N_ELEMENTS(setting_lists); list_index++) {
+		setting_iter = setting_lists[list_index];
+		if (!setting_iter)
+			continue;
 		while (setting_iter->type != REMMINA_PROTOCOL_SETTING_TYPE_END) {
 			if (setting_iter->name == NULL) {
 				g_error("Internal error: a setting name in protocol plugin %s is "
@@ -2165,7 +2943,7 @@ static gboolean remmina_file_editor_validate_settings(RemminaFileEditor *	gfe,
 						return FALSE;
 					}
 
-					break;
+					return TRUE;
 				}
 			}
 			setting_iter++;
@@ -2220,11 +2998,13 @@ static GError *remmina_file_editor_update_settings(RemminaFileEditor *	gfe,
 			gtk_text_buffer_get_end_iter(buffer, &end);
 			unescaped = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
 			escaped = g_uri_escape_string(unescaped, NULL, TRUE);
+			g_free(unescaped);
 
 			if (!remmina_file_editor_validate_settings(gfe, (gchar *)key, escaped, &err)) {
 				// Error while validating!
 				// err should be set now.
 				*failed_widget = widget;
+				g_free(escaped);
 				break;
 			}
 
@@ -2361,47 +3141,10 @@ static GError *remmina_file_editor_update(RemminaFileEditor *	gfe,
 	return remmina_file_editor_update_settings(gfe, failed_widget);
 }
 
-static void remmina_file_editor_on_default(GtkWidget *button, RemminaFileEditor *gfe)
-{
-	TRACE_CALL(__func__);
-	RemminaFile *gf;
-	GtkWidget *dialog;
-
-	GtkWidget *failed_widget = NULL;
-	GError *err = remmina_file_editor_update(gfe, &failed_widget);
-	if (err) {
-		g_warning(_("Couldn't validate user input. %s"), err->message);
-		remmina_file_editor_show_validation_error_popup(gfe, failed_widget, err);
-		return;
-	}
-
-	gf = remmina_file_dup(gfe->priv->remmina_file);
-
-	remmina_file_set_filename(gf, remmina_pref_file);
-
-	/* Clear properties that should never be default */
-	remmina_file_set_string(gf, "name", NULL);
-	remmina_file_set_string(gf, "server", NULL);
-	remmina_file_set_string(gf, "password", NULL);
-	remmina_file_set_string(gf, "precommand", NULL);
-	remmina_file_set_string(gf, "postcommand", NULL);
-
-	remmina_file_set_string(gf, "ssh_tunnel_server", NULL);
-	remmina_file_set_string(gf, "ssh_tunnel_password", NULL);
-	remmina_file_set_string(gf, "ssh_tunnel_passphrase", NULL);
-
-	remmina_file_save(gf);
-	remmina_file_free(gf);
-
-	dialog = gtk_message_dialog_new(GTK_WINDOW(gfe), GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
-					GTK_BUTTONS_OK, _("Default settings saved."));
-	gtk_dialog_run(GTK_DIALOG(dialog));
-	gtk_widget_destroy(dialog);
-}
-
 static void remmina_file_editor_on_save(GtkWidget *button, RemminaFileEditor *gfe)
 {
 	TRACE_CALL(__func__);
+	(void)button;
 
 	GtkWidget *failed_widget = NULL;
 	GError *err = remmina_file_editor_update(gfe, &failed_widget);
@@ -2410,18 +3153,24 @@ static void remmina_file_editor_on_save(GtkWidget *button, RemminaFileEditor *gf
 		remmina_file_editor_show_validation_error_popup(gfe, failed_widget, err);
 		return;
 	}
+
+	if (gfe->priv->save_as_default_check &&
+	    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(gfe->priv->save_as_default_check)))
+		remmina_file_editor_save_default_profile(gfe);
 
 	remmina_file_editor_file_save(gfe);
 
 	remmina_file_save(gfe->priv->remmina_file);
 	remmina_icon_populate_menu();
 
+	gfe->priv->dirty = FALSE;
 	gtk_widget_destroy(GTK_WIDGET(gfe));
 }
 
 static void remmina_file_editor_on_connect(GtkWidget *button, RemminaFileEditor *gfe)
 {
 	TRACE_CALL(__func__);
+	(void)button;
 	RemminaFile *gf;
 
 	GtkWidget *failed_widget = NULL;
@@ -2430,48 +3179,56 @@ static void remmina_file_editor_on_connect(GtkWidget *button, RemminaFileEditor 
 		g_warning(_("Couldn't validate user input. %s"), err->message);
 		remmina_file_editor_show_validation_error_popup(gfe, failed_widget, err);
 		return;
+	}
+
+	gboolean save_before_connect = !gfe->priv->behavior_save_before_connect_check ||
+				       gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(gfe->priv->behavior_save_before_connect_check));
+	if (save_before_connect) {
+		if (gfe->priv->save_as_default_check &&
+		    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(gfe->priv->save_as_default_check)))
+			remmina_file_editor_save_default_profile(gfe);
+		remmina_file_editor_file_save(gfe);
+		remmina_file_save(gfe->priv->remmina_file);
+		remmina_icon_populate_menu();
 	}
 
 	gf = remmina_file_dup(gfe->priv->remmina_file);
 	/* Put server into name for "Quick Connect" */
 	if (remmina_file_get_filename(gf) == NULL)
 		remmina_file_set_string(gf, "name", remmina_file_get_string(gf, "server"));
+	gfe->priv->dirty = FALSE;
 	gtk_widget_destroy(GTK_WIDGET(gfe));
-	gf->prevent_saving = TRUE;
-	rcw_open_from_file(gf);
-}
-
-static void remmina_file_editor_on_save_connect(GtkWidget *button, RemminaFileEditor *gfe)
-{
-	TRACE_CALL(__func__);
-	/** @TODO: Call remmina_file_editor_on_save */
-	RemminaFile *gf;
-
-	GtkWidget *failed_widget = NULL;
-	GError *err = remmina_file_editor_update(gfe, &failed_widget);
-	if (err) {
-		g_warning(_("Couldn't validate user input. %s"), err->message);
-		remmina_file_editor_show_validation_error_popup(gfe, failed_widget, err);
-		return;
-	}
-
-	remmina_file_editor_file_save(gfe);
-
-	remmina_file_save(gfe->priv->remmina_file);
-	remmina_icon_populate_menu();
-
-	gf = remmina_file_dup(gfe->priv->remmina_file);
-	/* Put server into name for Quick Connect */
-	if (remmina_file_get_filename(gf) == NULL)
-		remmina_file_set_string(gf, "name", remmina_file_get_string(gf, "server"));
-	gtk_widget_destroy(GTK_WIDGET(gfe));
+	if (!save_before_connect)
+		gf->prevent_saving = TRUE;
 	rcw_open_from_file(gf);
 }
 
 static void remmina_file_editor_on_cancel(GtkWidget *button, RemminaFileEditor *gfe)
 {
 	TRACE_CALL(__func__);
+	(void)button;
+	if (!remmina_file_editor_confirm_discard(gfe))
+		return;
+	gfe->priv->dirty = FALSE;
 	gtk_widget_destroy(GTK_WIDGET(gfe));
+}
+
+static void remmina_file_editor_on_response(GtkDialog *dialog, gint response_id, RemminaFileEditor *gfe)
+{
+	TRACE_CALL(__func__);
+	(void)dialog;
+	switch (response_id) {
+	case GTK_RESPONSE_APPLY:
+		remmina_file_editor_on_save(NULL, gfe);
+		break;
+	case GTK_RESPONSE_ACCEPT:
+		remmina_file_editor_on_connect(NULL, gfe);
+		break;
+	case GTK_RESPONSE_CANCEL:
+	default:
+		remmina_file_editor_on_cancel(NULL, gfe);
+		break;
+	}
 }
 
 static void remmina_file_editor_init(RemminaFileEditor *gfe)
@@ -2487,32 +3244,25 @@ static void remmina_file_editor_init(RemminaFileEditor *gfe)
 	gtk_window_set_title(GTK_WINDOW(gfe), _("Remote Connection Profile"));
 
 	widget = gtk_dialog_add_button(GTK_DIALOG(gfe), (_("_Cancel")), GTK_RESPONSE_CANCEL);
-	g_signal_connect(G_OBJECT(widget), "clicked", G_CALLBACK(remmina_file_editor_on_cancel), gfe);
-
-	/* Default button */
-	widget = gtk_dialog_add_button(GTK_DIALOG(gfe), (_("Save as Default")), GTK_RESPONSE_OK);
-	gtk_widget_set_tooltip_text(GTK_WIDGET(widget), _("Use the current settings as the default for all new connection profiles"));
-	g_signal_connect(G_OBJECT(widget), "clicked", G_CALLBACK(remmina_file_editor_on_default), gfe);
+	(void)widget;
 
 	widget = gtk_dialog_add_button(GTK_DIALOG(gfe), (_("_Save")), GTK_RESPONSE_APPLY);
-	g_signal_connect(G_OBJECT(widget), "clicked", G_CALLBACK(remmina_file_editor_on_save), gfe);
 	gtk_widget_set_sensitive(widget, FALSE);
 	priv->save_button = widget;
 
-	widget = gtk_dialog_add_button(GTK_DIALOG(gfe), (_("Connect")), GTK_RESPONSE_ACCEPT);
-	g_signal_connect(G_OBJECT(widget), "clicked", G_CALLBACK(remmina_file_editor_on_connect), gfe);
-
-	widget = gtk_dialog_add_button(GTK_DIALOG(gfe), (_("_Save and Connect")), GTK_RESPONSE_OK);
+	widget = gtk_dialog_add_button(GTK_DIALOG(gfe), (_("_Connect")), GTK_RESPONSE_ACCEPT);
 	gtk_widget_set_can_default(widget, TRUE);
-	g_signal_connect(G_OBJECT(widget), "clicked", G_CALLBACK(remmina_file_editor_on_save_connect), gfe);
+	g_signal_connect(G_OBJECT(gfe), "response", G_CALLBACK(remmina_file_editor_on_response), gfe);
 
-	gtk_dialog_set_default_response(GTK_DIALOG(gfe), GTK_RESPONSE_OK);
+	gtk_dialog_set_default_response(GTK_DIALOG(gfe), GTK_RESPONSE_ACCEPT);
 	gtk_window_set_default_size(GTK_WINDOW(gfe), 800, 600);
 
 	g_signal_connect(G_OBJECT(gfe), "destroy", G_CALLBACK(remmina_file_editor_destroy), NULL);
 	g_signal_connect(G_OBJECT(gfe), "realize", G_CALLBACK(remmina_file_editor_on_realize), NULL);
+	g_signal_connect(G_OBJECT(gfe), "delete-event", G_CALLBACK(remmina_file_editor_delete_event), gfe);
 
 	priv->setting_widgets = g_hash_table_new(g_str_hash, g_str_equal);
+	priv->setting_rows = g_ptr_array_new_with_free_func(remmina_file_editor_setting_row_free);
 
 	remmina_widget_pool_register(GTK_WIDGET(gfe));
 }
@@ -2546,7 +3296,8 @@ void remmina_file_editor_check_profile(RemminaFileEditor *gfe)
 
 	priv = gfe->priv;
 	gtk_widget_set_sensitive(priv->group_combo, TRUE);
-	gtk_widget_set_sensitive(priv->save_button, TRUE);
+	if (priv->save_button && priv->dirty)
+		gtk_widget_set_sensitive(priv->save_button, TRUE);
 }
 
 static void remmina_file_editor_entry_on_changed(GtkEditable *editable, RemminaFileEditor *gfe)
@@ -2610,7 +3361,7 @@ GtkWidget *remmina_file_editor_new_from_file(RemminaFile *remminafile)
 	gboolean profile_file_exists = (remmina_file_get_filename(remminafile) != NULL);
 
 	/* Profile: Name */
-	widget = gtk_label_new(_("Name"));
+	widget = gtk_label_new_with_mnemonic(_("_Name"));
 	gtk_widget_show(widget);
 	gtk_widget_set_valign(widget, GTK_ALIGN_START);
 	gtk_widget_set_halign(widget, GTK_ALIGN_START);
@@ -2622,6 +3373,7 @@ GtkWidget *remmina_file_editor_new_from_file(RemminaFile *remminafile)
 	gtk_grid_attach(GTK_GRID(grid), widget, 1, 3, 3, 1);
 	gtk_entry_set_max_length(GTK_ENTRY(widget), 100);
 	priv->name_entry = widget;
+	gtk_label_set_mnemonic_widget(GTK_LABEL(gtk_grid_get_child_at(GTK_GRID(grid), 0, 3)), widget);
 
 	if (!profile_file_exists) {
 		gtk_entry_set_text(GTK_ENTRY(widget), _("Quick Connect"));
@@ -2635,7 +3387,7 @@ GtkWidget *remmina_file_editor_new_from_file(RemminaFile *remminafile)
 	}
 
 	/* Profile: Group */
-	widget = gtk_label_new(_("Group"));
+	widget = gtk_label_new_with_mnemonic(_("_Group"));
 	gtk_widget_show(widget);
 	gtk_widget_set_valign(widget, GTK_ALIGN_START);
 	gtk_widget_set_halign(widget, GTK_ALIGN_START);
@@ -2647,13 +3399,14 @@ GtkWidget *remmina_file_editor_new_from_file(RemminaFile *remminafile)
 	gtk_widget_show(priv->group_combo);
 	gtk_grid_attach(GTK_GRID(grid), priv->group_combo, 1, 6, 3, 1);
 	gtk_widget_set_sensitive(priv->group_combo, FALSE);
+	gtk_label_set_mnemonic_widget(GTK_LABEL(gtk_grid_get_child_at(GTK_GRID(grid), 0, 6)), priv->group_combo);
 
 	s = g_strdup_printf(_("Use '%s' as subgroup delimiter"), "/");
 	gtk_widget_set_tooltip_text(priv->group_combo, s);
 	g_free(s);
 
 	/* Profile: Labels */
-	widget = gtk_label_new(_("Labels"));
+	widget = gtk_label_new_with_mnemonic(_("_Labels"));
 	gtk_widget_show(widget);
 	gtk_widget_set_valign(widget, GTK_ALIGN_START);
 	gtk_widget_set_halign(widget, GTK_ALIGN_START);
@@ -2665,6 +3418,7 @@ GtkWidget *remmina_file_editor_new_from_file(RemminaFile *remminafile)
 	gtk_grid_attach(GTK_GRID(grid), widget, 1, 9, 3, 1);
 	gtk_entry_set_max_length(GTK_ENTRY(widget), 255);
 	priv->labels_entry = widget;
+	gtk_label_set_mnemonic_widget(GTK_LABEL(gtk_grid_get_child_at(GTK_GRID(grid), 0, 9)), widget);
 
 	if (!profile_file_exists) {
 		gtk_widget_set_tooltip_text(widget, _("Label1,Label2"));
@@ -2678,7 +3432,7 @@ GtkWidget *remmina_file_editor_new_from_file(RemminaFile *remminafile)
 	}
 
 	/* Profile: Protocol */
-	widget = gtk_label_new(_("Protocol"));
+	widget = gtk_label_new_with_mnemonic(_("_Protocol"));
 	gtk_widget_show(widget);
 	gtk_widget_set_valign(widget, GTK_ALIGN_START);
 	gtk_widget_set_halign(widget, GTK_ALIGN_START);
@@ -2688,6 +3442,7 @@ GtkWidget *remmina_file_editor_new_from_file(RemminaFile *remminafile)
 	gtk_widget_show(widget);
 	gtk_grid_attach(GTK_GRID(grid), widget, 1, 12, 3, 1);
 	priv->protocol_combo = widget;
+	gtk_label_set_mnemonic_widget(GTK_LABEL(gtk_grid_get_child_at(GTK_GRID(grid), 0, 12)), widget);
 	remmina_plugin_manager_for_each_plugin(REMMINA_PLUGIN_TYPE_PROTOCOL, remmina_file_editor_iterate_protocol, gfe);
 	g_signal_connect(G_OBJECT(widget), "changed", G_CALLBACK(remmina_file_editor_protocol_combo_on_changed), gfe);
 
@@ -2703,6 +3458,8 @@ GtkWidget *remmina_file_editor_new_from_file(RemminaFile *remminafile)
 	remmina_file_editor_protocol_combo_on_changed(GTK_COMBO_BOX(priv->protocol_combo), gfe);
 
 	remmina_file_editor_check_profile(gfe);
+	priv->initialized = TRUE;
+	remmina_file_editor_connect_dirty_widget(GTK_WIDGET(gfe), gfe);
 
 	return GTK_WIDGET(gfe);
 }

@@ -1626,6 +1626,7 @@ static void rcw_toolbar_fullscreen_option(GtkToolItem *toggle, RemminaConnection
 	menu = gtk_menu_new();
 
 	menuitem = gtk_radio_menu_item_new_with_label(NULL, _("Viewport fullscreen mode"));
+	gtk_widget_set_tooltip_text(menuitem, _("Fullscreen inside the window viewport, keeping the toolbar behavior of the window."));
 	gtk_widget_show(menuitem);
 	gtk_menu_shell_append(GTK_MENU_SHELL(menu), menuitem);
 	group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(menuitem));
@@ -1634,6 +1635,7 @@ static void rcw_toolbar_fullscreen_option(GtkToolItem *toggle, RemminaConnection
 	g_signal_connect(G_OBJECT(menuitem), "toggled", G_CALLBACK(rco_viewport_fullscreen_mode), cnnobj);
 
 	menuitem = gtk_radio_menu_item_new_with_label(group, _("Scrolled fullscreen"));
+	gtk_widget_set_tooltip_text(menuitem, _("Fullscreen with scrolling when the remote desktop is larger than the display."));
 	gtk_widget_show(menuitem);
 	gtk_menu_shell_append(GTK_MENU_SHELL(menu), menuitem);
 	if (cnnwin->priv->view_mode == SCROLLED_FULLSCREEN_MODE)
@@ -2669,6 +2671,18 @@ static void rcw_toolbar_reconnect(GtkToolItem *toggle, RemminaConnectionWindow *
 	}
 }
 
+static void rcw_update_grab_tooltip(GtkToolItem *toolitem)
+{
+	if (!toolitem)
+		return;
+	if (gtk_toggle_tool_button_get_active(GTK_TOGGLE_TOOL_BUTTON(toolitem)))
+		gtk_widget_set_tooltip_text(GTK_WIDGET(toolitem),
+					    _("Keyboard events are grabbed — click to release"));
+	else
+		rcw_set_tooltip(GTK_WIDGET(toolitem), _("Grab all keyboard events"),
+				remmina_pref.shortcutkey_grab, 0);
+}
+
 static void rcw_toolbar_grab(GtkToolItem *toggle, RemminaConnectionWindow *cnnwin)
 {
 	TRACE_CALL(__func__);
@@ -2686,6 +2700,7 @@ static void rcw_toolbar_grab(GtkToolItem *toggle, RemminaConnectionWindow *cnnwi
 	}
 
 	rcw_keyboard_grab_request(cnnobj, capture && cnnobj->connected);
+	rcw_update_grab_tooltip(toggle);
 
 	rco_update_toolbar(cnnobj);
 }
@@ -2823,7 +2838,7 @@ rcw_create_toolbar(RemminaConnectionWindow *cnnwin, gint mode, gboolean is_float
 	/* Fullscreen toggle */
 	toolitem = gtk_toggle_tool_button_new();
 	gtk_tool_button_set_icon_name(GTK_TOOL_BUTTON(toolitem), "org.remmina.Remmina-fullscreen-symbolic");
-	rcw_set_tooltip(GTK_WIDGET(toolitem), _("Toggle fullscreen mode"),
+	rcw_set_tooltip(GTK_WIDGET(toolitem), _("Toggle fullscreen mode; use the arrow next to it to choose viewport or scrolled fullscreen"),
 			remmina_pref.shortcutkey_fullscreen, 0);
 	gtk_toolbar_insert(GTK_TOOLBAR(toolbar), toolitem, -1);
 	gtk_widget_show(GTK_WIDGET(toolitem));
@@ -2860,6 +2875,7 @@ rcw_create_toolbar(RemminaConnectionWindow *cnnwin, gint mode, gboolean is_float
 #endif
 	gtk_widget_show(arrow);
 	gtk_container_add(GTK_CONTAINER(widget), arrow);
+	gtk_widget_set_tooltip_text(widget, _("Choose the fullscreen mode (viewport or scrolled)"));
 	g_signal_connect(G_OBJECT(widget), "toggled", G_CALLBACK(rcw_toolbar_fullscreen_option), cnnwin);
 	priv->fullscreen_option_button = widget;
 	if (mode == SCROLLED_WINDOW_MODE)
@@ -2905,7 +2921,7 @@ rcw_create_toolbar(RemminaConnectionWindow *cnnwin, gint mode, gboolean is_float
 	// Widget set_sensitive setting is determined in rco_update_toolbar by the plugin protocol
 	toolitem = gtk_toggle_tool_button_new();
 	gtk_tool_button_set_icon_name(GTK_TOOL_BUTTON(toolitem), "org.remmina.Remmina-password-reveal-symbolic");
-	rcw_set_tooltip(GTK_WIDGET(toolitem), _("View only mode"), remmina_pref.shortcutkey_viewonly, 0);
+	rcw_set_tooltip(GTK_WIDGET(toolitem), _("View only mode (blocks keyboard and mouse input)"), remmina_pref.shortcutkey_viewonly, 0);
 	gtk_toolbar_insert(GTK_TOOLBAR(toolbar), toolitem, -1);
 	gtk_widget_set_name(GTK_WIDGET(toolitem), "viewonly");
 	gtk_widget_show(GTK_WIDGET(toolitem));
@@ -2935,6 +2951,7 @@ rcw_create_toolbar(RemminaConnectionWindow *cnnwin, gint mode, gboolean is_float
 #endif
 	gtk_widget_show(arrow);
 	gtk_container_add(GTK_CONTAINER(widget), arrow);
+	gtk_widget_set_tooltip_text(widget, _("Choose how the remote desktop is scaled"));
 	g_signal_connect(G_OBJECT(widget), "toggled", G_CALLBACK(rcw_toolbar_scaler_option), cnnwin);
 	priv->scaler_option_button = widget;
 
@@ -2988,7 +3005,7 @@ rcw_create_toolbar(RemminaConnectionWindow *cnnwin, gint mode, gboolean is_float
 	toolitem = gtk_toggle_tool_button_new();
 	gtk_tool_button_set_icon_name(GTK_TOOL_BUTTON(toolitem), "org.remmina.Remmina-preferences-system-symbolic");
 	gtk_tool_button_set_label(GTK_TOOL_BUTTON(toolitem), _("_Preferences"));
-	gtk_tool_item_set_tooltip_text(toolitem, _("Preferences"));
+	gtk_tool_item_set_tooltip_text(toolitem, _("Preferences for this connection"));
 	gtk_toolbar_insert(GTK_TOOLBAR(toolbar), toolitem, -1);
 	gtk_widget_show(GTK_WIDGET(toolitem));
 	g_signal_connect(G_OBJECT(toolitem), "toggled", G_CALLBACK(rcw_toolbar_preferences), cnnwin);
@@ -3008,7 +3025,7 @@ rcw_create_toolbar(RemminaConnectionWindow *cnnwin, gint mode, gboolean is_float
 	toolitem = gtk_toggle_tool_button_new();
 	gtk_tool_button_set_icon_name(GTK_TOOL_BUTTON(toolitem), "org.remmina.Remmina-insert-object-symbolic");
 	gtk_tool_button_set_label(GTK_TOOL_BUTTON(toolitem), _("_Insert"));
-	gtk_tool_item_set_tooltip_text(toolitem, _("Insert"));
+	gtk_tool_item_set_tooltip_text(toolitem, _("Insert saved username or password"));
 	gtk_toolbar_insert(GTK_TOOLBAR(toolbar), toolitem, -1);
 	gtk_widget_show(GTK_WIDGET(toolitem));
 	g_signal_connect(G_OBJECT(toolitem), "toggled", G_CALLBACK(rcw_toolbar_creds), cnnwin);
@@ -3030,7 +3047,7 @@ rcw_create_toolbar(RemminaConnectionWindow *cnnwin, gint mode, gboolean is_float
 
 	toolitem = gtk_tool_button_new(NULL, "_Edit_pref");
 	gtk_tool_button_set_icon_name(GTK_TOOL_BUTTON(toolitem), "org.remmina.Remmina-document-properties-symbolic");
-	gtk_tool_item_set_tooltip_text(toolitem, _("Edit Preferences"));
+	gtk_tool_item_set_tooltip_text(toolitem, _("Edit Remmina preferences"));
 	gtk_toolbar_insert(GTK_TOOLBAR(toolbar), toolitem, -1);
 	g_signal_connect(G_OBJECT(toolitem), "clicked", G_CALLBACK(rcw_toolbar_edit_pref), cnnwin);
 	if (kioskmode)
@@ -3179,6 +3196,7 @@ static void rco_update_toolbar(RemminaConnectionObject *cnnobj)
 	gtk_widget_set_sensitive(GTK_WIDGET(toolitem), cnnobj->connected);
 	gtk_toggle_tool_button_set_active(GTK_TOGGLE_TOOL_BUTTON(toolitem),
 					  remmina_file_get_int(cnnobj->remmina_file, "keyboard_grab", FALSE));
+	rcw_update_grab_tooltip(toolitem);
 
 
 	const gchar *protocol = remmina_file_get_string(cnnobj->remmina_file, "protocol");
@@ -5335,8 +5353,12 @@ GtkWidget *rcw_open_from_file_full(RemminaFile *remminafile, GCallback disconnec
 		GtkWindow *wparent;
 		wparent = remmina_main_get_window();
 		msg = remmina_protocol_widget_get_error_message((RemminaProtocolWidget *)cnnobj->proto);
-		dialog = gtk_message_dialog_new(wparent, GTK_DIALOG_DESTROY_WITH_PARENT,
-						GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", msg);
+		dialog = gtk_message_dialog_new(wparent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+						GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
+						"%s", _("Could not open the connection"));
+		gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s",
+							 msg ? msg : _("Unknown error"));
+		gtk_window_set_title(GTK_WINDOW(dialog), _("Connection failed"));
 		gtk_dialog_run(GTK_DIALOG(dialog));
 		gtk_widget_destroy(dialog);
 		/* We should destroy cnnobj->proto and cnnobj now… TODO: Fix this leak */
@@ -5492,8 +5514,18 @@ GtkWidget *rcw_open_from_file_full(RemminaFile *remminafile, GCallback disconnec
 		gtk_widget_show(cnnobj->cnnwin->priv->floating_toolbar_widget);
 
 	if (remmina_protocol_widget_has_error((RemminaProtocolWidget *)cnnobj->proto)) {
-		printf("OK, an error occurred in initializing the protocol plugin before connecting. The error is %s.\n"
-		       "TODO: Put this string as an error to show", remmina_protocol_widget_get_error_message((RemminaProtocolWidget *)cnnobj->proto));
+		GtkWidget *err_dialog;
+		const gchar *err_msg = remmina_protocol_widget_get_error_message((RemminaProtocolWidget *)cnnobj->proto);
+		REMMINA_WARNING("An error occurred while preparing the connection: %s", err_msg);
+		err_dialog = gtk_message_dialog_new(GTK_WINDOW(cnnobj->cnnwin),
+						    GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+						    GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
+						    "%s", _("Could not start the connection"));
+		gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(err_dialog), "%s",
+							 err_msg ? err_msg : _("Unknown error"));
+		gtk_window_set_title(GTK_WINDOW(err_dialog), _("Connection failed"));
+		gtk_dialog_run(GTK_DIALOG(err_dialog));
+		gtk_widget_destroy(err_dialog);
 		return cnnobj->proto;
 	}
 

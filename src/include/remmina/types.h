@@ -114,7 +114,8 @@ typedef enum {
 	REMMINA_PROTOCOL_SETTING_TYPE_FILE,
 	REMMINA_PROTOCOL_SETTING_TYPE_FOLDER,
 	REMMINA_PROTOCOL_SETTING_TYPE_INT,
-	REMMINA_PROTOCOL_SETTING_TYPE_DOUBLE
+	REMMINA_PROTOCOL_SETTING_TYPE_DOUBLE,
+	REMMINA_PROTOCOL_SETTING_TYPE_USB_PICKER
 } RemminaProtocolSettingType;
 
 typedef struct _RemminaProtocolSetting {
@@ -126,6 +127,7 @@ typedef struct _RemminaProtocolSetting {
 	gpointer			opt2;
 	gpointer			validator_data;
 	GCallback			validator;
+	const gchar *			group;
 } RemminaProtocolSetting;
 
 typedef enum {

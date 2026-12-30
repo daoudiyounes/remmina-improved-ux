@@ -16,6 +16,12 @@ Community Manager:
 
     Dario Cavedon <dcavedon@gmail.com>
 
+USB redirection and UI contributions:
+
+    Younes Daoudi (daoudiyounes) <younes.daoudi04@gmail.com>
+        USB device picker for RDP, quick-connect validation and history,
+        connection editor validation and multi-select improvements.
+
 In case you have contributed to Remmina, but are not on the list,
 please let us know your name, e-mail and what modifications you have done,
 and you will be added immediately.

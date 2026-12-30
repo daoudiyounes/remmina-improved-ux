@@ -169,6 +169,7 @@ typedef struct _RemminaPrefDialog {
 	GtkButton *			button_term_cs_remover;
 
 	RemminaPrefDialogPriv * priv;
+	gboolean		cancel_close;
 } RemminaPrefDialog;
 
 enum {

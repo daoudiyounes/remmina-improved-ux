@@ -39,6 +39,7 @@
 #include <gtk/gtk.h>
 #include <glib/gi18n.h>
 #include <stdlib.h>
+#include <glib/gstdio.h>
 #include "config.h"
 #if defined (HAVE_LIBSSH) && defined (HAVE_LIBVTE)
 #include <vte/vte.h>
@@ -62,11 +63,75 @@
 #endif
 
 static RemminaPrefDialog *remmina_pref_dialog;
+static gchar *pref_backup_data;
+static gsize pref_backup_len;
+static gboolean pref_backup_exists;
+static gint pref_backup_mode;
+static gboolean pref_backup_has_mode;
 
 #define GET_OBJECT(object_name) gtk_builder_get_object(remmina_pref_dialog->builder, object_name)
 
+static void remmina_pref_dialog_on_action_cancel(GSimpleAction *action, GVariant *param, gpointer data);
+static void remmina_pref_dialog_on_action_reset(GSimpleAction *action, GVariant *param, gpointer data);
+
+static gboolean remmina_pref_dialog_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data)
+{
+	(void)widget;
+	(void)data;
+	if (event && event->keyval == GDK_KEY_Escape && remmina_pref_dialog && remmina_pref_dialog->dialog) {
+		/* Escape in the search entry clears the search instead of closing the dialog. */
+		GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(remmina_pref_dialog->dialog));
+		if (focus && GTK_IS_SEARCH_ENTRY(focus) &&
+		    gtk_entry_get_text_length(GTK_ENTRY(focus)) > 0) {
+			gtk_entry_set_text(GTK_ENTRY(focus), "");
+			return TRUE;
+		}
+		remmina_pref_dialog_on_action_cancel(NULL, NULL, NULL);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static gchar *remmina_pref_dialog_plain_label(const gchar *label)
+{
+	GString *plain = g_string_new(NULL);
+	if (label) {
+		for (const gchar *p = label; *p != '\0'; p++) {
+			if (*p == '_') {
+				if (p[1] == '_') {
+					g_string_append_c(plain, '_');
+					p++;
+				}
+				continue;
+			}
+			g_string_append_c(plain, *p);
+		}
+	}
+	return g_string_free(plain, FALSE);
+}
+
+/* The generic builder accessibility pass uses the raw button label (which can
+ * include a mnemonic underscore) as the accessible name. Keep the spoken name
+ * clean for buttons whose mnemonic is defined in the UI file. */
+static void remmina_pref_dialog_fix_button_a11y_name(GtkBuilder *builder, const gchar *id)
+{
+	GtkWidget *button = GTK_WIDGET(gtk_builder_get_object(builder, id));
+	if (!button || !GTK_IS_BUTTON(button))
+		return;
+	const gchar *label = gtk_button_get_label(GTK_BUTTON(button));
+	if (!label)
+		return;
+	gchar *plain = remmina_pref_dialog_plain_label(label);
+	AtkObject *acc = gtk_widget_get_accessible(button);
+	if (acc)
+		atk_object_set_name(acc, plain);
+	g_free(plain);
+}
+
 static GActionEntry pref_actions[] = {
 	{ "close", remmina_pref_dialog_on_action_close, NULL, NULL, NULL },
+	{ "cancel", remmina_pref_dialog_on_action_cancel, NULL, NULL, NULL },
+	{ "reset", remmina_pref_dialog_on_action_reset, NULL, NULL, NULL },
 };
 
 
@@ -180,12 +245,72 @@ void remmina_pref_dialog_on_close_clicked(GtkWidget *widget, RemminaPrefDialog *
 	gtk_widget_destroy(GTK_WIDGET(remmina_pref_dialog->dialog));
 }
 
+static void remmina_pref_dialog_on_action_cancel(GSimpleAction *action, GVariant *param, gpointer data)
+{
+	TRACE_CALL(__func__);
+	(void)action;
+	(void)param;
+	(void)data;
+	if (!remmina_pref_dialog || !remmina_pref_dialog->dialog)
+		return;
+	remmina_pref_dialog->cancel_close = TRUE;
+	gtk_widget_destroy(GTK_WIDGET(remmina_pref_dialog->dialog));
+}
+
+static void remmina_pref_dialog_on_action_reset(GSimpleAction *action, GVariant *param, gpointer data)
+{
+	TRACE_CALL(__func__);
+	(void)action;
+	(void)param;
+	(void)data;
+	if (!remmina_pref_dialog || !remmina_pref_dialog->dialog)
+		return;
+	GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(remmina_pref_dialog->dialog),
+						   GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
+						   GTK_BUTTONS_NONE,
+						   _("Reset all preferences to defaults?"));
+	gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+						 _("All preference settings will be reset to their defaults. Connection profiles, custom keymaps and the terminal colour scheme are kept. This cannot be undone."));
+	gtk_dialog_add_button(GTK_DIALOG(dialog), _("_Cancel"), GTK_RESPONSE_CANCEL);
+	gtk_dialog_add_button(GTK_DIALOG(dialog), _("_Reset"), GTK_RESPONSE_OK);
+	gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+	if (response != GTK_RESPONSE_OK)
+		return;
+	remmina_pref_dialog->cancel_close = TRUE;
+	if (remmina_pref_file)
+		g_remove(remmina_pref_file);
+	pref_backup_exists = FALSE;
+	gtk_widget_destroy(GTK_WIDGET(remmina_pref_dialog->dialog));
+}
+
 void remmina_pref_on_dialog_destroy(GtkWidget *widget, gpointer user_data)
 {
 	TRACE_CALL(__func__);
 	gboolean b;
 	GdkRGBA color;
 	gboolean rebuild_remmina_icon = FALSE;
+
+	if (remmina_pref_dialog->cancel_close) {
+		if (pref_backup_exists && pref_backup_data && remmina_pref_file) {
+			g_file_set_contents(remmina_pref_file, pref_backup_data, (gssize)pref_backup_len, NULL);
+			/* g_file_set_contents() replaces the file and loses its mode. */
+			if (pref_backup_has_mode)
+				g_chmod(remmina_pref_file, pref_backup_mode);
+		} else if (remmina_pref_file)
+			g_remove(remmina_pref_file);
+		g_free(pref_backup_data);
+		pref_backup_data = NULL;
+		pref_backup_exists = FALSE;
+		pref_backup_has_mode = FALSE;
+		remmina_pref_init();
+		remmina_main_reload_preferences();
+		remmina_pref_dialog->cancel_close = FALSE;
+		remmina_pref_dialog->dialog = NULL;
+		return;
+	}
+	g_free(pref_backup_data);
+	pref_backup_data = NULL;
 
 	remmina_pref.datadir_path = gtk_file_chooser_get_filename(remmina_pref_dialog->filechooserbutton_options_datadir_path);
 	if (remmina_pref.datadir_path == NULL)
@@ -433,6 +558,10 @@ static void remmina_pref_dialog_set_button_label(GtkButton *button, guint keyval
 	gchar *val;
 
 	val = remmina_key_chooser_get_value(keyval, 0);
+	/* Key names such as "Control_R" contain an underscore. The accessibility
+	 * pass enables use-underline on these buttons, which would swallow it and
+	 * render "ControlR", so key labels must be shown literally. */
+	gtk_button_set_use_underline(button, FALSE);
 	gtk_button_set_label(button, val);
 	g_free(val);
 }
@@ -443,12 +572,64 @@ static void remmina_pref_dialog_auto_close_toggled(GObject *object, GParamSpec *
 	gtk_widget_set_sensitive(GTK_WIDGET(remmina_pref_dialog->spinbutton_options_auto_close_disconnected_tab_timeout), active);
 }
 
+/* Refresh only the terminal palette widgets from remmina_pref.color_pref. */
+static void remmina_pref_dialog_update_color_buttons(void)
+{
+	GdkRGBA color;
+
+	gdk_rgba_parse(&color, remmina_pref.color_pref.foreground);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_foreground), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.background);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_background), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.cursor);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_cursor), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.cursor_foreground);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_cursor_foreground), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.highlight);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_highlight), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.highlight_foreground);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_highlight_foreground), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.colorBD);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_colorBD), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color0);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color0), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color1);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color1), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color2);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color2), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color3);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color3), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color4);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color4), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color5);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color5), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color6);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color6), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color7);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color7), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color8);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color8), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color9);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color9), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color10);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color10), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color11);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color11), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color12);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color12), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color13);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color13), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color14);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color14), &color);
+	gdk_rgba_parse(&color, remmina_pref.color_pref.color15);
+	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color15), &color);
+}
+
 /* Remmina preferences initialization */
 static void remmina_pref_dialog_init(gboolean load_plugins)
 {
 	TRACE_CALL(__func__);
 	gchar buf[100];
-	GdkRGBA color;
 
 #if !defined (HAVE_LIBSSH) || !defined (HAVE_LIBVTE)
 	GtkWidget *align;
@@ -598,58 +779,7 @@ static void remmina_pref_dialog_init(gboolean load_plugins)
 	
 
 
-	/* Foreground color option */
-	gdk_rgba_parse(&color, remmina_pref.color_pref.foreground);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_foreground), &color);
-	/* Background color option */
-	gdk_rgba_parse(&color, remmina_pref.color_pref.background);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_background), &color);
-	/* Cursor color option */
-	gdk_rgba_parse(&color, remmina_pref.color_pref.cursor);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_cursor), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.cursor_foreground);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_cursor_foreground), &color);
-	/* Highlight color option */
-	gdk_rgba_parse(&color, remmina_pref.color_pref.highlight);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_highlight), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.highlight_foreground);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_highlight_foreground), &color);
-	/* Bold color option */
-	gdk_rgba_parse(&color, remmina_pref.color_pref.colorBD);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_colorBD), &color);
-	/* 16 colors */
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color0);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color0), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color1);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color1), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color2);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color2), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color3);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color3), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color4);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color4), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color5);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color5), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color6);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color6), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color7);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color7), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color8);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color8), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color9);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color9), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color10);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color10), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color11);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color11), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color12);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color12), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color13);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color13), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color14);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color14), &color);
-	gdk_rgba_parse(&color, remmina_pref.color_pref.color15);
-	gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(remmina_pref_dialog->colorbutton_color15), &color);
+	remmina_pref_dialog_update_color_buttons();
 #if defined (HAVE_LIBSSH) && defined (HAVE_LIBVTE)
 #if !VTE_CHECK_VERSION(0, 38, 0)
 	/* Disable color scheme buttons if old version of VTE */
@@ -732,8 +862,6 @@ static void remmina_pref_dialog_init(gboolean load_plugins)
 	}
 	
 
-	g_signal_connect(G_OBJECT(remmina_pref_dialog->dialog), "destroy", G_CALLBACK(remmina_pref_on_dialog_destroy), NULL);
-
 	g_object_set_data(G_OBJECT(remmina_pref_dialog->dialog), "tag", "remmina-pref-dialog");
 	remmina_widget_pool_register(GTK_WIDGET(remmina_pref_dialog->dialog));
 }
@@ -766,9 +894,9 @@ void remmina_pref_on_color_scheme_selected(GtkWidget *widget, gpointer user_data
 			    NULL,
 			    NULL,
 			    NULL);
-		/* Here we should reinitialize the widget */
+		/* Refresh only the palette widgets, keeping other unsaved edits intact. */
 		remmina_pref_init();
-		remmina_pref_dialog_init(FALSE);
+		remmina_pref_dialog_update_color_buttons();
 		gtk_file_chooser_set_file(remmina_pref_dialog->button_term_cs, source, NULL);
 	}
 	g_free(sourcepath);
@@ -790,9 +918,9 @@ void remmina_pref_on_color_scheme_removed(GtkWidget *widget, gpointer user_data)
 	destination = g_file_new_for_path(destpath);
 	if (g_file_test(destpath, G_FILE_TEST_IS_REGULAR)) {
 		g_file_delete(destination, NULL, NULL);
-		/* Here we should reinitialize the widget */
+		/* Refresh only the palette widgets, keeping other unsaved edits intact. */
 		remmina_pref_init();
-		remmina_pref_dialog_init(FALSE);
+		remmina_pref_dialog_update_color_buttons();
 		gtk_file_chooser_unselect_file(remmina_pref_dialog->button_term_cs, destination);
 	}
 	g_free(remmina_dir);
@@ -803,6 +931,58 @@ void remmina_pref_on_color_scheme_removed(GtkWidget *widget, gpointer user_data)
 
 
 /* RemminaPrefDialog instance */
+static gboolean remmina_pref_page_matches(GtkWidget *widget, const gchar *needle)
+{
+	if (GTK_IS_LABEL(widget)) {
+		const gchar *text = gtk_label_get_text(GTK_LABEL(widget));
+		if (text) {
+			gchar *lower = g_utf8_strdown(text, -1);
+			gboolean match = strstr(lower, needle) != NULL;
+			g_free(lower);
+			if (match)
+				return TRUE;
+		}
+	}
+	gchar *tooltip = gtk_widget_get_tooltip_text(widget);
+	if (tooltip) {
+		gchar *lower = g_utf8_strdown(tooltip, -1);
+		gboolean match = strstr(lower, needle) != NULL;
+		g_free(lower);
+		g_free(tooltip);
+		if (match)
+			return TRUE;
+	}
+	if (GTK_IS_CONTAINER(widget)) {
+		GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+		for (GList *l = children; l != NULL; l = l->next) {
+			if (remmina_pref_page_matches(GTK_WIDGET(l->data), needle)) {
+				g_list_free(children);
+				return TRUE;
+			}
+		}
+		g_list_free(children);
+	}
+	return FALSE;
+}
+
+static void remmina_pref_dialog_search_changed(GtkSearchEntry *entry, gpointer user_data)
+{
+	(void)user_data;
+	const gchar *text = gtk_entry_get_text(GTK_ENTRY(entry));
+	if (!text || text[0] == '\0')
+		return;
+	gchar *needle = g_utf8_strdown(text, -1);
+	gint pages = gtk_notebook_get_n_pages(remmina_pref_dialog->notebook_preferences);
+	for (gint i = 0; i < pages; i++) {
+		GtkWidget *page = gtk_notebook_get_nth_page(remmina_pref_dialog->notebook_preferences, i);
+		if (page && remmina_pref_page_matches(page, needle)) {
+			gtk_notebook_set_current_page(remmina_pref_dialog->notebook_preferences, i);
+			break;
+		}
+	}
+	g_free(needle);
+}
+
 GtkWidget *remmina_pref_dialog_new(gint default_tab, GtkWindow *parent)
 {
 	TRACE_CALL(__func__);
@@ -811,13 +991,54 @@ GtkWidget *remmina_pref_dialog_new(gint default_tab, GtkWindow *parent)
 
 	remmina_pref_dialog = g_new0(RemminaPrefDialog, 1);
 	remmina_pref_dialog->priv = g_new0(RemminaPrefDialogPriv, 1);
+	pref_backup_exists = FALSE;
+	pref_backup_has_mode = FALSE;
+	g_free(pref_backup_data);
+	pref_backup_data = NULL;
+	if (remmina_pref_file) {
+		GStatBuf st;
+		if (g_stat(remmina_pref_file, &st) == 0) {
+			pref_backup_mode = (gint)(st.st_mode & 07777);
+			pref_backup_has_mode = TRUE;
+		}
+		pref_backup_exists = g_file_get_contents(remmina_pref_file, &pref_backup_data,
+							 &pref_backup_len, NULL);
+	}
 
 	remmina_pref_dialog->builder = remmina_public_gtk_builder_new_from_resource("/org/remmina/Remmina/src/../data/ui/remmina_preferences.glade");
 	remmina_pref_dialog->dialog = GTK_WIDGET(gtk_builder_get_object(remmina_pref_dialog->builder, "RemminaPrefDialog"));
+	g_signal_connect(remmina_pref_dialog->dialog, "destroy",
+			 G_CALLBACK(remmina_pref_on_dialog_destroy), NULL);
 	if (parent)
 		gtk_window_set_transient_for(GTK_WINDOW(remmina_pref_dialog->dialog), parent);
 
+	remmina_pref_dialog_fix_button_a11y_name(remmina_pref_dialog->builder, "button_reset");
+	remmina_pref_dialog_fix_button_a11y_name(remmina_pref_dialog->builder, "button_cancel");
+	remmina_pref_dialog_fix_button_a11y_name(remmina_pref_dialog->builder, "button_close");
+	GtkWidget *reset_button = GTK_WIDGET(GET_OBJECT("button_reset"));
+	if (reset_button)
+		gtk_widget_set_tooltip_text(reset_button,
+					    _("Restore all preference settings to their defaults and close. Connection profiles, custom keymaps and the terminal colour scheme are kept."));
+	GtkWidget *cancel_button = GTK_WIDGET(GET_OBJECT("button_cancel"));
+	if (cancel_button)
+		gtk_widget_set_tooltip_text(cancel_button,
+					    _("Close without saving and restore the preferences that were active when this dialog was opened. The terminal colour scheme is not restored."));
+	GtkWidget *close_button = GTK_WIDGET(GET_OBJECT("button_close"));
+	if (close_button)
+		gtk_widget_set_tooltip_text(close_button, _("Save changes and close."));
+
 	remmina_pref_dialog->notebook_preferences = GTK_NOTEBOOK(GET_OBJECT("notebook_preferences"));
+	GtkWidget *headerbar = gtk_window_get_titlebar(GTK_WINDOW(remmina_pref_dialog->dialog));
+	if (headerbar && GTK_IS_HEADER_BAR(headerbar)) {
+		GtkWidget *search = gtk_search_entry_new();
+		gtk_entry_set_placeholder_text(GTK_ENTRY(search), _("Search preferences…"));
+		gtk_widget_set_tooltip_text(search, _("Jump to the tab containing the matching preference"));
+		AtkObject *search_acc = gtk_widget_get_accessible(search);
+		if (search_acc)
+			atk_object_set_name(search_acc, _("Search preferences"));
+		gtk_header_bar_pack_start(GTK_HEADER_BAR(headerbar), search);
+		g_signal_connect(search, "search-changed", G_CALLBACK(remmina_pref_dialog_search_changed), NULL);
+	}
 
 	remmina_pref_dialog->filechooserbutton_options_datadir_path = GTK_FILE_CHOOSER(GET_OBJECT("filechooserbutton_options_datadir_path"));
 	remmina_pref_dialog->entry_options_file_name = GTK_ENTRY(GET_OBJECT("entry_options_file_name"));
@@ -874,8 +1095,17 @@ GtkWidget *remmina_pref_dialog_new(gint default_tab, GtkWindow *parent)
 	remmina_pref_dialog->entry_options_scroll = GTK_ENTRY(GET_OBJECT("entry_options_scroll"));
 	remmina_pref_dialog->entry_options_recent_items = GTK_ENTRY(GET_OBJECT("entry_options_recent_items"));
 	remmina_pref_dialog->entry_grab_color = GTK_ENTRY(GET_OBJECT("entry_grab_color"));
+	GtkWidget *grab_label = GTK_WIDGET(GET_OBJECT("label_appearance__grab"));
+	if (grab_label && GTK_IS_LABEL(grab_label)) {
+		const gchar *grab_text = gtk_label_get_text(GTK_LABEL(grab_label));
+		AtkObject *grab_acc = gtk_widget_get_accessible(GTK_WIDGET(remmina_pref_dialog->entry_grab_color));
+		if (grab_text && grab_text[0] != '\0' && grab_acc)
+			atk_object_set_name(grab_acc, grab_text);
+	}
 	remmina_pref_dialog->switch_appearance_grab_color = GTK_SWITCH(GET_OBJECT("switch_appearance_grab_color"));
 	remmina_pref_dialog->button_options_recent_items_clear = GTK_BUTTON(GET_OBJECT("button_options_recent_items_clear"));
+	gtk_widget_set_tooltip_text(GTK_WIDGET(remmina_pref_dialog->button_options_recent_items_clear),
+				    _("Clear all lists of recent connections."));
 
 	remmina_pref_dialog->checkbutton_applet_new_connection_on_top = GTK_CHECK_BUTTON(GET_OBJECT("checkbutton_applet_new_connection_on_top"));
 	remmina_pref_dialog->checkbutton_applet_hide_totals = GTK_CHECK_BUTTON(GET_OBJECT("checkbutton_applet_hide_totals"));
@@ -961,7 +1191,6 @@ GtkWidget *remmina_pref_dialog_new(gint default_tab, GtkWindow *parent)
 	actions = g_simple_action_group_new();
 	g_action_map_add_action_entries(G_ACTION_MAP(actions), pref_actions, G_N_ELEMENTS(pref_actions), remmina_pref_dialog->dialog);
 	gtk_widget_insert_action_group(GTK_WIDGET(remmina_pref_dialog->dialog), "pref", G_ACTION_GROUP(actions));
-	g_action_map_add_action_entries(G_ACTION_MAP(actions), pref_actions, G_N_ELEMENTS(pref_actions), remmina_pref_dialog->dialog);
 	g_object_unref(actions);
 	/* Accelerators */
 	accel_group = gtk_accel_group_new();
@@ -971,6 +1200,8 @@ GtkWidget *remmina_pref_dialog_new(gint default_tab, GtkWindow *parent)
 
 	/* Connect signals */
 	gtk_builder_connect_signals(remmina_pref_dialog->builder, NULL);
+	g_signal_connect(remmina_pref_dialog->dialog, "key-press-event",
+			 G_CALLBACK(remmina_pref_dialog_key_press), NULL);
 	/* Initialize the window and load the preferences */
 	remmina_pref_dialog_init(TRUE);
 

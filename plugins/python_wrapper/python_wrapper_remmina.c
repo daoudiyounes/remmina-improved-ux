@@ -1150,6 +1150,7 @@ void python_wrapper_to_protocol_setting(RemminaProtocolSetting* dest, PyObject* 
 	dest->type = src->settingType;
 	dest->validator = NULL;
 	dest->validator_data = NULL;
+	dest->group = NULL;
 	python_wrapper_to_generic(src->opt1, &dest->opt1);
 	python_wrapper_to_generic(src->opt2, &dest->opt2);
 }

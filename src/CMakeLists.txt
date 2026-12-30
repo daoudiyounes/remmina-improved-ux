@@ -109,6 +109,8 @@ list(
   "remmina_string_array.h"
   "remmina_string_list.c"
   "remmina_string_list.h"
+  "remmina_usb_picker.c"
+  "remmina_usb_picker.h"
   "remmina_unlock.c"
   "remmina_unlock.h"
   "remmina_utils.c"
@@ -169,6 +171,16 @@ add_custom_target(resource DEPENDS ${RESOURCE_FILE})
 add_executable(remmina ${REMMINA_SRCS} ${RESOURCE_FILE})
 add_dependencies(remmina resource)
 target_link_libraries(remmina ${GTK_LIBRARIES} -rdynamic)
+# The accessibility code calls atk_object_set_name() directly, so ATK must be
+# linked explicitly: ld does not allow indirect linking through GTK.
+find_package(ATK REQUIRED)
+if(ATK_FOUND)
+  target_link_libraries(remmina atk-1.0)
+endif()
+if(LIBUSB_FOUND)
+  target_compile_definitions(remmina PRIVATE HAVE_LIBUSB)
+  target_link_libraries(remmina PkgConfig::LIBUSB)
+endif()
 
 if(WITH_PYTHONLIBS)
   if(PythonLibs_FOUND)

@@ -3362,6 +3362,35 @@ static gchar audio_tooltip[] =
 	   "  • sys:oss,dev:1,format:1\n"
 	   "  • sys:alsa");
 
+typedef struct {
+	guint64 min;
+	guint64 max;
+} RDPIntRange;
+
+static RDPIntRange rdp_timeout_range = { 1, 600000 };
+static RDPIntRange rdp_uint32_range = { 0, G_MAXUINT32 };
+
+static GError *remmina_rdp_validate_uint_range(gpointer key, gconstpointer value, gpointer validator_data)
+{
+	(void)key;
+	const gchar *text = value;
+	if (!text || text[0] == '\0')
+		return NULL;
+	const RDPIntRange *range = validator_data;
+	if (!g_ascii_isdigit(text[0]))
+		return g_error_new(G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+				   _("Value must be a positive number."));
+	gchar *end = NULL;
+	guint64 parsed = g_ascii_strtoull(text, &end, 10);
+	if (end == text || *end != '\0')
+		return g_error_new(G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+				   _("Value must be a positive number."));
+	if (parsed < range->min || parsed > range->max)
+		return g_error_new(G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+				   _("Value must be between %" G_GUINT64_FORMAT " and %" G_GUINT64_FORMAT "."),
+				   range->min, range->max);
+	return NULL;
+}
 
 static gchar usb_tooltip[] =
 	N_("Options for redirection of USB device:\n"
@@ -3451,84 +3480,84 @@ static const RemminaProtocolSetting remmina_rdp_basic_settings[] =
  */
 static const RemminaProtocolSetting remmina_rdp_advanced_settings[] =
 {
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "quality",		    N_("Quality"),					 FALSE, quality_list,	  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "security",		    N_("Security protocol negotiation"),		 FALSE, security_list,	  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "gwtransp",		    N_("Gateway transport type"),			 FALSE, gwtransp_list,	  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "tls-seclevel",	    N_("TLS Security Level"),			 	 FALSE, tls_seclevel,	  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "freerdp_log_level",	    N_("FreeRDP log level"),				 FALSE, log_level,	  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "freerdp_log_filters",    N_("FreeRDP log filters"),				 FALSE, NULL,		  N_("tag:level[,tag:level[,…]]")										 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "sound",		    N_("Audio output mode"),				 FALSE, sound_list,	  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "audio-output",	    N_("Redirect local audio output"),			 TRUE,	NULL,		  audio_tooltip													 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "microphone",		    N_("Redirect local microphone"),			 TRUE,	NULL,		  microphone_tooltip												 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "timeout",		    N_("Connection timeout in ms"),			 TRUE,	NULL,		  timeout_tooltip												 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "gateway_server",	    N_("Remote Desktop Gateway server"),		 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "gateway_username",	    N_("Remote Desktop Gateway username"),		 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_PASSWORD, "gateway_password",	    N_("Remote Desktop Gateway password"),		 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "gateway_domain",	    N_("Remote Desktop Gateway domain"),		 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "clientname",		    N_("Client name"),					 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_COMBO,	  "clientbuild",	    N_("Client build"),					 FALSE, clientbuild_list, clientbuild_tooltip												 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "exec",		    N_("Start-up program"),				 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "execpath",		    N_("Start-up path"),				 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "loadbalanceinfo",	    N_("Load balance info"),				 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "remoteapplicationprogram", N_("Remote Application Program"), 		 FALSE, NULL,		  NULL														 },
-	// TRANSLATORS: Do not use typographic quotation marks, these must stay as "double quote", also know as “Typewriter ("programmer's") quote, ambidextrous.”
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "printer_overrides",	    N_("Override printer drivers"),			 FALSE, NULL,		  N_("\"Samsung_CLX-3300_Series\":\"Samsung CLX-3300 Series PS\";\"Canon MF410\":\"Canon MF410 Series UFR II\"") },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "usb",		    N_("USB device redirection"),			 TRUE,	NULL,		  usb_tooltip													 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "serialname",		    N_("Local serial name"),				 FALSE, NULL,		  N_("COM1, COM2, etc.")											 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "serialdriver",	    N_("Local serial driver"),				 FALSE, NULL,		  N_("Serial")													 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "serialpath",		    N_("Local serial path"),				 FALSE, NULL,		  N_("/dev/ttyS0, /dev/ttyS1, etc.")										 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "parallelname",	    N_("Local parallel name"),				 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "parallelpath",	    N_("Local parallel device"),			 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "smartcardname",	    N_("Name of smart card"),				 FALSE, NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "dvc",		    N_("Dynamic virtual channel"),			 FALSE, NULL,		  N_("<channel>[,<options>]")											 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "vc",			    N_("Static virtual channel"),			 FALSE, NULL,		  N_("<channel>[,<options>]")											 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "rdp2tcp",		    N_("TCP redirection"),				 FALSE, NULL,		  N_("/PATH/TO/rdp2tcp")											 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "rdp_reconnect_attempts", N_("Reconnect attempts number"),			 FALSE, NULL,		  N_("The maximum number of reconnect attempts upon an RDP disconnect (default: 20)")				 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "rdp_mouse_jitter",    N_("Move mouse when connection is idle"),		 FALSE, mouse_jitter_list,	  NULL											},
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "rdp_idle_keypress_time",    N_("Press keys when connection is idle"),		 FALSE, idle_keypress_time_list,	  NULL							},
-	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "rdp_idle_keypress_combo",    N_("Keys combination"),		 FALSE, idle_keypress_combo_list,	  NULL							},
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "quality", N_("Quality"), FALSE, quality_list, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "security", N_("Security protocol negotiation"), FALSE, security_list, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "tls-seclevel", N_("TLS Security Level"), FALSE, tls_seclevel, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "clientname", N_("Client name"), FALSE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_COMBO,	  "clientbuild", N_("Client build"), FALSE, clientbuild_list, clientbuild_tooltip, NULL, NULL, N_("Display & session")												 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "exec", N_("Start-up program"), FALSE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "execpath", N_("Start-up path"), FALSE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "remoteapplicationprogram", N_("Remote Application Program"), FALSE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "rdp_mouse_jitter", N_("Move mouse when connection is idle"), FALSE, mouse_jitter_list, NULL, NULL, NULL, N_("Display & session")											},
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "rdp_idle_keypress_time", N_("Press keys when connection is idle"), FALSE, idle_keypress_time_list, NULL, NULL, NULL, N_("Display & session")							},
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "rdp_idle_keypress_combo", N_("Keys combination"), FALSE, idle_keypress_combo_list, NULL, NULL, NULL, N_("Display & session")							},
 
 #ifdef FREERDP_HAS_REMOTE_SHADOW
-	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "shadow_session",	    N_("Shadow session ID"),				 FALSE, NULL,		  N_("Join this session of the server, like mstsc /shadow, instead of logging in. The user of the session stays logged in and sees the same screen. 1 is usually the console session. Leave empty for a normal connection.") },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shadow_control",	    N_("Shadow: control keyboard and mouse"),		 TRUE,	NULL,		  N_("Without it the shadowed session is view only")								 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shadow_noconsent",	    N_("Shadow: do not ask the session user"),		 TRUE,	NULL,		  N_("The server's shadow policy must allow it")								 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_INT,	  "shadow_session", N_("Shadow session ID"), FALSE, NULL, N_("Join this session of the server, like mstsc /shadow, instead of logging in. The user of the session stays logged in and sees the same screen. 1 is usually the console session. Leave empty for a normal connection."), &rdp_uint32_range, G_CALLBACK(remmina_rdp_validate_uint_range), N_("Display & session") },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shadow_control", N_("Shadow: control keyboard and mouse"), TRUE, NULL, N_("Without it the shadowed session is view only"), NULL, NULL, N_("Display & session")								 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shadow_noconsent", N_("Shadow: do not ask the session user"), TRUE, NULL, N_("The server's shadow policy must allow it"), NULL, NULL, N_("Display & session")								 },
 #endif
-	{ REMMINA_PROTOCOL_SETTING_TYPE_ASSISTANCE,	  "assistance_mode",	    N_("Attempt to connect in assistance mode"),	TRUE,	NULL																 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "preferipv6",		    N_("Prefer IPv6 AAAA record over IPv4 A record"),	 TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_ASSISTANCE,	  "assistance_mode", N_("Attempt to connect in assistance mode"), TRUE, NULL, NULL, NULL, NULL, N_("Display & session")																 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "preferipv6", N_("Prefer IPv6 AAAA record over IPv4 A record"), TRUE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
 #if FREERDP_CHECK_VERSION(3, 6, 2)
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "forceipvx",		    N_("Force preferred IPv4 A record or IPv6 AAAA record"),	 TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "forceipvx", N_("Force preferred IPv4 A record or IPv6 AAAA record"), TRUE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
 #endif
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shareprinter",	    N_("Share printers"),				 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shareserial",	    N_("Share serial ports"),				 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "serialpermissive",	    N_("(SELinux) permissive mode for serial ports"),	 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shareparallel",	    N_("Share parallel ports"),				 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "sharesmartcard",	    N_("Share a smart card"),				 TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "old-license", N_("Use the old license workflow"), TRUE, NULL, N_("It disables CAL and hwId is set to 0"), NULL, NULL, N_("Display & session")									 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "console", N_("Attach to console (2003/2003 R2)"), TRUE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "disable_fastpath", N_("Turn off fast-path"), TRUE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "glyph-cache", N_("Glyph cache"), TRUE, NULL, NULL, NULL, NULL, N_("Display & session")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "no-suppress", N_("Update framebuffer even when not visible"), TRUE, NULL, NULL, NULL, NULL, N_("Display & session")																 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "sound", N_("Audio output mode"), FALSE, sound_list, NULL, NULL, NULL, N_("Audio & clipboard")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "audio-output", N_("Redirect local audio output"), FALSE, NULL, audio_tooltip, NULL, NULL, N_("Audio & clipboard")													 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "microphone", N_("Redirect local microphone"), FALSE, NULL, microphone_tooltip, NULL, NULL, N_("Audio & clipboard")												 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "disableclipboard", N_("Turn off clipboard sync"), TRUE, NULL, NULL, NULL, NULL, N_("Audio & clipboard")														 },
+	// TRANSLATORS: Do not use typographic quotation marks, these must stay as "double quote", also know as “Typewriter ("programmer's") quote, ambidextrous.”
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "printer_overrides", N_("Override printer drivers"), FALSE, NULL, N_("\"Samsung_CLX-3300_Series\":\"Samsung CLX-3300 Series PS\";\"Canon MF410\":\"Canon MF410 Series UFR II\""), NULL, NULL, N_("Device redirection") },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_USB_PICKER, "usb", N_("USB device redirection"), TRUE, NULL, usb_tooltip, NULL, NULL, N_("Device redirection")													 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "serialname", N_("Local serial name"), FALSE, NULL, N_("COM1, COM2, etc."), NULL, NULL, N_("Device redirection")											 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "serialdriver", N_("Local serial driver"), FALSE, NULL, N_("Serial"), NULL, NULL, N_("Device redirection")													 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "serialpath", N_("Local serial path"), FALSE, NULL, N_("/dev/ttyS0, /dev/ttyS1, etc."), NULL, NULL, N_("Device redirection")										 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "parallelname", N_("Local parallel name"), FALSE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "parallelpath", N_("Local parallel device"), FALSE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "smartcardname", N_("Name of smart card"), FALSE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shareprinter", N_("Share printers"), TRUE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shareserial", N_("Share serial ports"), TRUE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "serialpermissive", N_("(SELinux) permissive mode for serial ports"), TRUE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "shareparallel", N_("Share parallel ports"), TRUE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "sharesmartcard", N_("Share a smart card"), TRUE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
 #if FREERDP_CHECK_VERSION(3, 25, 0)
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "sharewebauthn",	    N_("Share WebAuthn (FIDO2) credentials"),		 TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "sharewebauthn", N_("Share WebAuthn (FIDO2) credentials"), TRUE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
 #endif
 #if FREERDP_CHECK_VERSION(3, 6, 0)
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "sharecamera",	    N_("Share cameras"),				 TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "sharecamera", N_("Share cameras"), TRUE, NULL, NULL, NULL, NULL, N_("Device redirection")														 },
 #endif
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "disableclipboard",	    N_("Turn off clipboard sync"),			 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "cert_ignore",	    N_("Ignore certificate"),				 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "old-license",	    N_("Use the old license workflow"),			 TRUE,	NULL,		  N_("It disables CAL and hwId is set to 0")									 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "disablepasswordstoring", N_("Forget passwords after use"),			 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "console",		    N_("Attach to console (2003/2003 R2)"),		 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "disable_fastpath",	    N_("Turn off fast-path"),				 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "gateway_usage",	    N_("Server detection using Remote Desktop Gateway"), TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "gwtransp", N_("Gateway transport type"), FALSE, gwtransp_list, NULL, NULL, NULL, N_("Network & gateway")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_INT,	  "timeout", N_("Connection timeout in ms"), TRUE, NULL, timeout_tooltip, &rdp_timeout_range, G_CALLBACK(remmina_rdp_validate_uint_range), N_("Network & gateway")												 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "gateway_server", N_("Remote Desktop Gateway server"), FALSE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "gateway_username", N_("Remote Desktop Gateway username"), FALSE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_PASSWORD, "gateway_password", N_("Remote Desktop Gateway password"), FALSE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "gateway_domain", N_("Remote Desktop Gateway domain"), FALSE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "loadbalanceinfo", N_("Load balance info"), FALSE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_INT,	  "rdp_reconnect_attempts", N_("Reconnect attempts number"), FALSE, NULL, N_("The maximum number of reconnect attempts upon an RDP disconnect (default: 20)"), &rdp_uint32_range, G_CALLBACK(remmina_rdp_validate_uint_range), N_("Network & gateway")				 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "gateway_usage", N_("Server detection using Remote Desktop Gateway"), TRUE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
 #if defined(PROXY_TYPE_IGNORE)
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "useproxyenv",	    N_("Use system proxy settings"),			 TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "useproxyenv", N_("Use system proxy settings"), TRUE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
 #endif
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "disableautoreconnect",   N_("Turn off automatic reconnection"),		 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "relax-order-checks",	    N_("Relax order checks"),				 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "glyph-cache",	    N_("Glyph cache"),					 TRUE,	NULL,		  NULL														 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "multitransport",	    N_("Enable multitransport protocol (UDP)"),		 TRUE,	NULL,		  N_("Using the UDP protocol may improve performance")								 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "base-cred-for-gw",	    N_("Use base credentials for gateway too"),		 TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "disableautoreconnect", N_("Turn off automatic reconnection"), TRUE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "multitransport", N_("Enable multitransport protocol (UDP)"), TRUE, NULL, N_("Using the UDP protocol may improve performance"), NULL, NULL, N_("Network & gateway")								 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "base-cred-for-gw", N_("Use base credentials for gateway too"), TRUE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
 #if FREERDP_CHECK_VERSION(2, 3, 1)
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "websockets",		    N_("Enable Gateway websockets support"),		 TRUE,	NULL,		  NULL														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "websockets", N_("Enable Gateway websockets support"), TRUE, NULL, NULL, NULL, NULL, N_("Network & gateway")														 },
 #endif
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "no-suppress",	    N_("Update framebuffer even when not visible"),	TRUE,	NULL																 },
-	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "allow_empty_pass",	N_("Allow sending empty password"),	TRUE,	NULL																 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_SELECT,	  "freerdp_log_level", N_("FreeRDP log level"), FALSE, log_level, NULL, NULL, NULL, N_("Channels & advanced")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "freerdp_log_filters", N_("FreeRDP log filters"), FALSE, NULL, N_("tag:level[,tag:level[,…]]"), NULL, NULL, N_("Channels & advanced")										 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "dvc", N_("Dynamic virtual channel"), FALSE, NULL, N_("<channel>[,<options>]"), NULL, NULL, N_("Channels & advanced")											 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "vc", N_("Static virtual channel"), FALSE, NULL, N_("<channel>[,<options>]"), NULL, NULL, N_("Channels & advanced")											 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_TEXT,	  "rdp2tcp", N_("TCP redirection"), FALSE, NULL, N_("/PATH/TO/rdp2tcp"), NULL, NULL, N_("Channels & advanced")											 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "cert_ignore", N_("Ignore certificate"), TRUE, NULL, NULL, NULL, NULL, N_("Channels & advanced")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "disablepasswordstoring", N_("Forget passwords after use"), TRUE, NULL, NULL, NULL, NULL, N_("Channels & advanced")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "relax-order-checks", N_("Relax order checks"), TRUE, NULL, NULL, NULL, NULL, N_("Channels & advanced")														 },
+	{ REMMINA_PROTOCOL_SETTING_TYPE_CHECK,	  "allow_empty_pass", N_("Allow sending empty password"), TRUE, NULL, NULL, NULL, NULL, N_("Channels & advanced")																 },
 	{ REMMINA_PROTOCOL_SETTING_TYPE_END,	  NULL,			    NULL,						 FALSE, NULL,		  NULL														 }
 };
 

@@ -1,3 +1,4 @@
+src/remmina_usb_picker.c
 src/remmina_utils.c
 src/remmina_string_list.h
 src/remmina.h

@@ -97,10 +97,12 @@ struct _RemminaMainPriv {
 
 	gboolean		initialized;
 
+	gint			items_count;
 	gchar *			selected_filename;
 	gchar *			selected_name;
 	gchar *			selected_group;
 	gboolean		override_view_file_mode_to_list;
+	gboolean		quickconnect_setting_icon;
 	RemminaStringArray *	expanded_group;
 };
 
@@ -134,12 +136,15 @@ void remmina_main_on_action_connection_connect(GSimpleAction *action, GVariant *
 void remmina_main_on_action_connection_copy(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_connection_delete(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_connection_delete_multiple(GSimpleAction *action, GVariant *param, gpointer data);
+void remmina_main_on_action_connection_move_group(GSimpleAction *action, GVariant *param, gpointer data);
+void remmina_main_on_action_connection_favorite(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_connection_connect_multiple(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_connection_edit(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_connection_external_tools(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_connection_new(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_help_community(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_help_debug(GSimpleAction *action, GVariant *param, gpointer data);
+void remmina_main_on_action_help_shortcuts(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_help_donations(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_help_homepage(GSimpleAction *action, GVariant *param, gpointer data);
 void remmina_main_on_action_help_wiki(GSimpleAction *action, GVariant *param, gpointer data);
