@@ -45,6 +45,7 @@
 #include <freerdp/utils/cliprdr_utils.h>
 #include <freerdp/client/client_cliprdr_file.h>
 #endif
+#include <winpr/file.h>
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -1139,8 +1140,16 @@ static gunichar2 *remmina_rdp_cliprdr_outgoing_wire_name(wClipboardDelegate *del
 	if (strcmp(component, ".") == 0 || strcmp(component, "..") == 0)
 		return NULL;
 	wcomponent = g_utf8_to_utf16(component, -1, NULL, NULL, NULL);
+#if FREERDP_CHECK_VERSION(2, 8, 0)
 	ok = wcomponent && delegate && delegate->IsFileNameComponentValid &&
 	     delegate->IsFileNameComponentValid((LPCWSTR)wcomponent);
+#else
+	/* wClipboardDelegate::IsFileNameComponentValid only exists from FreeRDP 2.8
+	 * on; older releases (e.g. 2.6 on Ubuntu 22.04) expose the same default
+	 * check as ValidFileNameComponent(). */
+	ok = wcomponent && ValidFileNameComponent((LPCWSTR)wcomponent);
+	(void)delegate;
+#endif
 	g_free(wcomponent);
 	wname = ok ? g_utf8_to_utf16(rel_path, -1, NULL, len, NULL) : NULL;
 	/* MS-RDPECLIP 2.2.5.2.3.1: cFileName is 260 WCHARs including the terminator */
